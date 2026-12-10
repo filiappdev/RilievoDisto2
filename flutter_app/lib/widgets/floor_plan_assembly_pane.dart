@@ -566,27 +566,36 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                 Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: activeFloor.id,
-                        isDense: true,
+                      child: InputDecorator(
                         decoration: const InputDecoration(
                           labelText: 'Piano attivo',
+                          isDense: true,
                           border: OutlineInputBorder(),
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                         ),
-                        items: floors
-                            .map((f) => DropdownMenuItem(
-                                  value: f.id,
-                                  child: Text(f.name),
-                                ))
-                            .toList(),
-                        onChanged: (id) {
-                          if (id != null) {
-                            widget.onChangeInternalData(
-                              widget.internalData.copyWith(activeFloorId: id),
-                            );
-                            setState(() => _selectedRoomId = null);
-                          }
-                        },
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: activeFloor.id,
+                            isExpanded: true,
+                            isDense: true,
+                            items: floors
+                                .map((f) => DropdownMenuItem(
+                                      value: f.id,
+                                      child: Text(f.name),
+                                    ))
+                                .toList(),
+                            onChanged: (id) {
+                              if (id != null) {
+                                widget.onChangeInternalData(
+                                  widget.internalData
+                                      .copyWith(activeFloorId: id),
+                                );
+                                setState(() => _selectedRoomId = null);
+                              }
+                            },
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -734,6 +743,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                           snapIndicator: _snapIndicator,
                           collinearGuide: _collinearGuide,
                         ),
+                        child: const SizedBox.expand(),
                       ),
                     ),
                     Positioned(

@@ -474,6 +474,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                               dragPointer: _dragPointerLocal,
                               snapPreview: _snapPreview,
                             ),
+                            child: const SizedBox.expand(),
                           ),
                         ),
 

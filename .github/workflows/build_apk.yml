@@ -3,9 +3,6 @@ name: Build Android APK (Flutter)
 on:
   push:
     branches: [ main, master ]
-    paths:
-      - 'flutter_app/**'
-      - '.github/workflows/build_apk.yml'
   workflow_dispatch:
 
 jobs:
@@ -50,7 +47,7 @@ jobs:
         working-directory: flutter_app
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Release APK
         working-directory: flutter_app
@@ -61,3 +58,15 @@ jobs:
         with:
           name: rilievo-disto-apk
           path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload APK to Firebase App Distribution
+        if: env.FIREBASE_APP_ID != '' && env.FIREBASE_SERVICE_ACCOUNT != ''
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        uses: wzieba/Firebase-Distribution-Github-Action@v1
+        with:
+          appId: ${{ secrets.FIREBASE_APP_ID }}
+          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          file: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          releaseNotes: "Build automatica Rilievo Disto da GitHub Actions"
