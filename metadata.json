@@ -1,0 +1,6 @@
+{
+  "name": "Rilievo Disto",
+  "description": "App Android per rilievi con DISTO: OCR automatico su schermo, dettatura vocale, mirino collimato ed export Excel, CSV e ZIP.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

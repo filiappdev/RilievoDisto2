@@ -1,0 +1,246 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidCrosshairParams(p) {
+      return p is map &&
+        p.keys().hasAll(['xPct', 'yPct', 'scale', 'angleDeg']) &&
+        p.keys().hasOnly(['xPct', 'yPct', 'scale', 'angleDeg']) &&
+        p.xPct is number && p.xPct >= 0 && p.xPct <= 100 &&
+        p.yPct is number && p.yPct >= 0 && p.yPct <= 100 &&
+        p.scale is number && p.scale >= 0.2 && p.scale <= 3.0 &&
+        p.angleDeg is number && p.angleDeg >= -180 && p.angleDeg <= 180;
+    }
+
+    function isValidSurveyProject(data, userId, pathProjectId) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'projectTitle', 'surveyDateTime',
+          'startCoordinates', 'distoModel', 'status',
+          'createdAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'projectId', 'projectTitle', 'surveyDateTime',
+          'startCoordinates', 'distoModel', 'surveyMode', 'hasChosenMode',
+          'internalFloors', 'roomPassages', 'activeFloorId', 'activeRoomId', 'activeWallId',
+          'status', 'createdAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.projectId) &&
+        data.projectId == pathProjectId &&
+        data.projectTitle is string && data.projectTitle.size() <= 160 &&
+        data.surveyDateTime is string && data.surveyDateTime.size() <= 64 &&
+        data.startCoordinates is string && data.startCoordinates.size() <= 96 &&
+        data.distoModel is string && data.distoModel.size() <= 16 &&
+        data.distoModel in ['CLASSIC', 'D5'] &&
+        (!('surveyMode' in data) || (data.surveyMode is string && data.surveyMode.size() <= 32 && data.surveyMode in ['PUNTUALE', 'INTERNO_PLANIMETRICO'])) &&
+        (!('hasChosenMode' in data) || data.hasChosenMode is bool) &&
+        (!('internalFloors' in data) || (data.internalFloors is list && data.internalFloors.size() <= 20 && (data.internalFloors.size() == 0 || data.internalFloors[0] is map))) &&
+        (!('roomPassages' in data) || (data.roomPassages is list && data.roomPassages.size() <= 60 && (data.roomPassages.size() == 0 || data.roomPassages[0] is map))) &&
+        (!('activeFloorId' in data) || (data.activeFloorId is string && data.activeFloorId.size() <= 128)) &&
+        (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 128)) &&
+        (!('activeWallId' in data) || (data.activeWallId is string && data.activeWallId.size() <= 128)) &&
+        data.status is string && data.status.size() <= 16 &&
+        data.status in ['ACTIVE', 'CLOSED'] &&
+        data.createdAtMillis is number && data.createdAtMillis >= 0 &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInternalRoom(data, userId, pathRoomId) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'roomId', 'floorId', 'name',
+          'toleranceMm', 'walls', 'diagonals', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'projectId', 'roomId', 'floorId', 'name',
+          'ceilingHeightM', 'toleranceMm', 'walls', 'diagonals',
+          'notes', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.projectId) &&
+        isValidId(data.roomId) &&
+        data.roomId == pathRoomId &&
+        isValidId(data.floorId) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        (!('ceilingHeightM' in data) || (data.ceilingHeightM is string && data.ceilingHeightM.size() <= 24)) &&
+        data.toleranceMm is number && data.toleranceMm >= 1 && data.toleranceMm <= 50 &&
+        data.walls is list && data.walls.size() <= 24 && (data.walls.size() == 0 || data.walls[0] is map) &&
+        data.diagonals is list && data.diagonals.size() <= 20 && (data.diagonals.size() == 0 || data.diagonals[0] is map) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSurveyPoint(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'localId', 'timestampMillis', 'distoModel',
+          'measure', 'fromPoint', 'toPoint', 'notes',
+          'refDaParams', 'refAParams', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'projectId', 'localId', 'timestampMillis', 'distoModel',
+          'measure', 'fromPoint', 'toPoint', 'notes',
+          'planIndex', 'planParams', 'planFromParams',
+          'refDaParams', 'refAParams', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        (!('projectId' in data) || isValidId(data.projectId)) &&
+        data.localId is number && data.localId >= 0 &&
+        data.timestampMillis is number && data.timestampMillis > 0 &&
+        data.distoModel is string && data.distoModel.size() <= 16 &&
+        data.distoModel in ['CLASSIC', 'D5'] &&
+        data.measure is string && data.measure.size() <= 32 &&
+        data.fromPoint is string && data.fromPoint.size() <= 200 &&
+        data.toPoint is string && data.toPoint.size() <= 200 &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        (!('planIndex' in data) || (data.planIndex is number && data.planIndex in [1, 2])) &&
+        (!('planParams' in data) || data.planParams == null || isValidCrosshairParams(data.planParams)) &&
+        (!('planFromParams' in data) || data.planFromParams == null || isValidCrosshairParams(data.planFromParams)) &&
+        isValidCrosshairParams(data.refDaParams) &&
+        isValidCrosshairParams(data.refAParams) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSurveySettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'projectTitle', 'distoModel', 'isDarkTheme', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'activeProjectId', 'projectTitle', 'surveyDateTime',
+          'startCoordinates', 'distoModel', 'isDarkTheme', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        (!('activeProjectId' in data) || isValidId(data.activeProjectId)) &&
+        data.projectTitle is string && data.projectTitle.size() <= 160 &&
+        (!('surveyDateTime' in data) || (data.surveyDateTime is string && data.surveyDateTime.size() <= 64)) &&
+        (!('startCoordinates' in data) || (data.startCoordinates is string && data.startCoordinates.size() <= 96)) &&
+        data.distoModel is string && data.distoModel.size() <= 16 &&
+        data.distoModel in ['CLASSIC', 'D5'] &&
+        data.isDarkTheme is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(projectId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidSurveyProject(incoming(), userId, projectId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidSurveyProject(incoming(), userId, projectId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().projectId == existing().projectId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectTitle', 'surveyDateTime', 'startCoordinates',
+          'distoModel', 'surveyMode', 'hasChosenMode',
+          'internalFloors', 'roomPassages', 'activeFloorId', 'activeRoomId', 'activeWallId',
+          'status', 'updatedAtMillis', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(projectId);
+    }
+
+    match /users/{userId}/internalRooms/{roomId} {
+      allow get: if isOwner(userId) && isValidId(roomId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(roomId) &&
+        isValidInternalRoom(incoming(), userId, roomId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(userId)/projects/$(incoming().projectId)) &&
+        get(/databases/$(database)/documents/users/$(userId)/projects/$(incoming().projectId)).data.ownerId == request.auth.uid;
+      allow update: if isOwner(userId) &&
+        isValidId(roomId) &&
+        isValidInternalRoom(incoming(), userId, roomId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().projectId == existing().projectId &&
+        incoming().roomId == existing().roomId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'floorId', 'name', 'ceilingHeightM', 'toleranceMm',
+          'walls', 'diagonals', 'notes', 'updatedAtMillis', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(roomId);
+    }
+
+    match /users/{userId}/surveyPoints/{pointId} {
+      allow get: if isOwner(userId) && isValidId(pointId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(pointId) &&
+        isValidSurveyPoint(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(pointId) &&
+        isValidSurveyPoint(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectId', 'distoModel', 'measure', 'fromPoint', 'toPoint', 'notes',
+          'planIndex', 'planParams', 'planFromParams', 'refDaParams', 'refAParams', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(pointId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId) && settingId == 'preferences';
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(settingId) &&
+        settingId == 'preferences' &&
+        isValidSurveySettings(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(settingId) &&
+        settingId == 'preferences' &&
+        isValidSurveySettings(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeProjectId', 'projectTitle', 'surveyDateTime',
+          'startCoordinates', 'distoModel', 'isDarkTheme', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(settingId) && settingId == 'preferences';
+    }
+  }
+}

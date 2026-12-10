@@ -1,0 +1,51 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-disto-orange: #EA580C;
+  --color-disto-orange-soft: #FFEDD5;
+  --color-disto-orange-dark: #FB923C;
+  --color-reseda-green: #6E8B6B;
+  --color-reseda-green-dark: #8CAE88;
+  --color-leica-red: #E30613;
+  --color-crosshair-red: #DC2626;
+  --color-excel-green: #1D6F42;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #ECEAE6;
+    color: #1C1917;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark,
+  html.dark body {
+    background-color: #141210;
+    color: #F5F5F4;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

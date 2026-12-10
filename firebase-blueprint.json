@@ -1,0 +1,332 @@
+{
+  "entities": {
+    "SurveyProject": {
+      "title": "SurveyProject",
+      "description": "A saved field survey project metadata record (images remain stored locally in IndexedDB/filesystem).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Stable client project identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "surveyDateTime": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startCoordinates": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "distoModel": {
+          "type": "string",
+          "enum": ["CLASSIC", "D5"],
+          "maxLength": 16
+        },
+        "surveyMode": {
+          "type": "string",
+          "enum": ["PUNTUALE", "INTERNO_PLANIMETRICO"],
+          "maxLength": 32
+        },
+        "hasChosenMode": {
+          "type": "boolean"
+        },
+        "internalFloors": {
+          "type": "array",
+          "description": "Floors list for INTERNO_PLANIMETRICO mode.",
+          "items": { "type": "object" }
+        },
+        "roomPassages": {
+          "type": "array",
+          "description": "Wall thickness and doorway connections between rooms.",
+          "items": { "type": "object" }
+        },
+        "activeFloorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "activeRoomId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "activeWallId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "CLOSED"],
+          "maxLength": 16
+        },
+        "createdAtMillis": {
+          "type": "number"
+        },
+        "updatedAtMillis": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectId",
+        "projectTitle",
+        "surveyDateTime",
+        "startCoordinates",
+        "distoModel",
+        "status",
+        "createdAtMillis",
+        "updatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InternalRoom": {
+      "title": "InternalRoom",
+      "description": "An interior room belonging to a SurveyProject with sequential wall chains and squareness diagonals (photos stay local).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "floorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ceilingHeightM": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "toleranceMm": {
+          "type": "number"
+        },
+        "walls": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "diagonals": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAtMillis": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectId",
+        "roomId",
+        "floorId",
+        "name",
+        "toleranceMm",
+        "walls",
+        "diagonals",
+        "updatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SurveyPoint": {
+      "title": "SurveyPoint",
+      "description": "A single DISTO survey measurement record synced for an authenticated surveyor (photos remain stored locally in IndexedDB).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Identifier of the parent SurveyProject.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "localId": {
+          "type": "number",
+          "description": "Client numeric point identifier."
+        },
+        "timestampMillis": {
+          "type": "number",
+          "description": "Client measurement epoch timestamp in milliseconds."
+        },
+        "distoModel": {
+          "type": "string",
+          "enum": ["CLASSIC", "D5"],
+          "maxLength": 16
+        },
+        "measure": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "fromPoint": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "toPoint": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "planIndex": {
+          "type": "number",
+          "description": "Assigned floor plan index (1 or 2)."
+        },
+        "planParams": {
+          "type": "object",
+          "description": "Optional reticle placement parameters for point A (row 3) on the selected floor plan."
+        },
+        "planFromParams": {
+          "type": "object",
+          "description": "Optional reticle placement parameters for point DA (row 2) on the selected floor plan."
+        },
+        "refDaParams": {
+          "type": "object",
+          "description": "Crosshair calibration parameters for reference point DA."
+        },
+        "refAParams": {
+          "type": "object",
+          "description": "Crosshair calibration parameters for reference point A."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "localId",
+        "timestampMillis",
+        "distoModel",
+        "measure",
+        "fromPoint",
+        "toPoint",
+        "notes",
+        "refDaParams",
+        "refAParams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SurveySettings": {
+      "title": "SurveySettings",
+      "description": "Per-user project title, initial survey date/time, start coordinates, active project pointer, DISTO model preference, and theme preference.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeProjectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "surveyDateTime": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startCoordinates": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "distoModel": {
+          "type": "string",
+          "enum": ["CLASSIC", "D5"],
+          "maxLength": 16
+        },
+        "isDarkTheme": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectTitle",
+        "distoModel",
+        "isDarkTheme",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/SurveyProject" },
+      "description": "Private survey projects saved by the authenticated user."
+    },
+    "/users/{userId}/internalRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/InternalRoom" },
+      "description": "Private interior rooms belonging to the authenticated user's survey projects."
+    },
+    "/users/{userId}/surveyPoints/{pointId}": {
+      "schema": { "$ref": "#/entities/SurveyPoint" },
+      "description": "Private survey points belonging to the authenticated user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SurveySettings" },
+      "description": "Private survey preferences for the authenticated user."
+    }
+  }
+}
