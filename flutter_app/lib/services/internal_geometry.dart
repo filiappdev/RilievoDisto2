@@ -407,7 +407,7 @@ List<double> _computeInteriorAnglesDeg(List<Point2D> vertices) {
       angles.add(90.0);
       continue;
     }
-    final dot = ((v1x * v2x + v1y * v2y) / (mag1 * mag2)).clamp(-1.0, 1.0);
+    final dot = ((v1x * v2x + v1y * v2y) / (mag1 * mag2)).clamp(-1.0, 1.0).toDouble();
     double deg = (math.acos(dot) * 180.0) / math.pi;
     final cross = v2x * v1y - v2y * v1x;
     if (cross * windingSign < 0) {
@@ -1131,7 +1131,7 @@ List<OutwardWallFrame> computeOutwardEdgeFrames(
     return (dist: _dist2d(p, a), t: 0.0, proj: a, distFromStartM: 0.0);
   }
   final dot = (p.x - a.x) * dx + (p.y - a.y) * dy;
-  final t = (dot / lenSq).clamp(0.0, 1.0);
+  final t = (dot / lenSq).clamp(0.0, 1.0).toDouble();
   final proj = Point2D(a.x + t * dx, a.y + t * dy);
   final len = math.sqrt(lenSq);
   return (dist: _dist2d(p, proj), t: t, proj: proj, distFromStartM: t * len);
@@ -1181,8 +1181,8 @@ List<WallDimensionSpan> computeWallDimensionSpans(
   for (int idx = 0; idx < sorted.length; idx++) {
     final op = sorted[idx];
     final w = parseNumericMeasureM(op.widthM) ?? 0.8;
-    final start = op.offsetM.clamp(0.0, wallLengthM);
-    final end = (start + w).clamp(start, wallLengthM);
+    final start = op.offsetM.clamp(0.0, wallLengthM).toDouble();
+    final end = (start + w).clamp(start, wallLengthM).toDouble();
     final gapLen = math.max(0.0, start - cursor);
 
     if (idx == 0) {
@@ -1252,7 +1252,7 @@ List<WallOpening> applyDimensionQuoteEdit(
     final maxOffset = nextOp != null
         ? math.max(0.0, nextOp.offsetM - w)
         : math.max(0.0, wallLengthM - w);
-    final nextOffset = val.clamp(0.0, maxOffset);
+    final nextOffset = val.clamp(0.0, maxOffset).toDouble();
     return sorted
         .map((o) => o.id == target.id
             ? o.copyWith(offsetM: (nextOffset * 1000).round() / 1000)
@@ -1270,7 +1270,7 @@ List<WallOpening> applyDimensionQuoteEdit(
         ? prevOp.offsetM + (parseNumericMeasureM(prevOp.widthM) ?? 0.8)
         : 0.0;
     final maxOffset = math.max(minOffset, wallLengthM - w);
-    final nextOffset = (wallLengthM - val - w).clamp(minOffset, maxOffset);
+    final nextOffset = (wallLengthM - val - w).clamp(minOffset, maxOffset).toDouble();
     return sorted
         .map((o) => o.id == target.id
             ? o.copyWith(offsetM: (nextOffset * 1000).round() / 1000)
@@ -1310,7 +1310,8 @@ List<WallOpening> applyDimensionQuoteEdit(
             (parseNumericMeasureM(prevBeforeLeft.widthM) ?? 0.8)
         : 0.0;
     final nextLeftOffset = (maxRightOffset - val - wLeft)
-        .clamp(minLeftOffset, math.max(minLeftOffset, leftOp.offsetM));
+        .clamp(minLeftOffset, math.max(minLeftOffset, leftOp.offsetM))
+        .toDouble();
     return sorted.map((o) {
       if (o.id == rightOp.id) {
         return o.copyWith(offsetM: (maxRightOffset * 1000).round() / 1000);

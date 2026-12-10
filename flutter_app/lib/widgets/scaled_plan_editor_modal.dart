@@ -135,7 +135,8 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
         bestWall = i;
         final wClamped = math.min(f.lengthM, defaultWidth);
         bestStartM = (proj.distFromStartM - wClamped / 2.0)
-            .clamp(0.0, math.max(0.0, f.lengthM - wClamped));
+            .clamp(0.0, math.max(0.0, f.lengthM - wClamped))
+            .toDouble();
       }
     }
 
@@ -396,12 +397,12 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
             IconButton(
               icon: const Icon(Icons.zoom_out),
               onPressed: () =>
-                  setState(() => _zoom = (_zoom / 1.25).clamp(0.4, 5.0)),
+                  setState(() => _zoom = (_zoom / 1.25).clamp(0.4, 5.0).toDouble()),
             ),
             IconButton(
               icon: const Icon(Icons.zoom_in),
               onPressed: () =>
-                  setState(() => _zoom = (_zoom * 1.25).clamp(0.4, 5.0)),
+                  setState(() => _zoom = (_zoom * 1.25).clamp(0.4, 5.0).toDouble()),
             ),
             IconButton(
               icon: const Icon(Icons.center_focus_strong),
@@ -949,7 +950,7 @@ class _ScaledPlanPainter extends CustomPainter {
     bool highlighted,
   ) {
     final w = parseNumericMeasureM(op.widthM) ?? 0.8;
-    final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w));
+    final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w)).toDouble();
     final end = start + w;
     final iA = Point2D(f.innerA.x + f.ux * start, f.innerA.y + f.uy * start);
     final iB = Point2D(f.innerA.x + f.ux * end, f.innerA.y + f.uy * end);

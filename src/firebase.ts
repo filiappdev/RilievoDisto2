@@ -145,6 +145,7 @@ export function handleFirestoreError(
 
 async function testConnection(): Promise<void> {
   if (!db) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -152,7 +153,7 @@ async function testConnection(): Promise<void> {
       error instanceof Error &&
       error.message.includes('the client is offline')
     ) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore non raggiungibile: modalità locale attiva.');
     }
   }
 }

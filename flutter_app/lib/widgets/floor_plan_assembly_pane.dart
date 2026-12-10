@@ -754,13 +754,13 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                           _CanvasIconBtn(
                             icon: Icons.add,
                             onTap: () => setState(
-                                () => _zoom = (_zoom * 1.25).clamp(0.3, 6.0)),
+                                () => _zoom = (_zoom * 1.25).clamp(0.3, 6.0).toDouble()),
                           ),
                           const SizedBox(height: 4),
                           _CanvasIconBtn(
                             icon: Icons.remove,
                             onTap: () => setState(
-                                () => _zoom = (_zoom / 1.25).clamp(0.3, 6.0)),
+                                () => _zoom = (_zoom / 1.25).clamp(0.3, 6.0).toDouble()),
                           ),
                           const SizedBox(height: 4),
                           _CanvasIconBtn(

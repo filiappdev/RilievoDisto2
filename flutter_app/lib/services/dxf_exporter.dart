@@ -140,7 +140,7 @@ List<({double startM, double endM})> _mergeOpeningIntervals(
       wallLengthM,
       math.max(0.2, parseNumericMeasureM(op.widthM) ?? 0.8),
     );
-    final startM = op.offsetM.clamp(0.0, math.max(0.0, wallLengthM - w));
+    final startM = op.offsetM.clamp(0.0, math.max(0.0, wallLengthM - w)).toDouble();
     final endM = math.min(wallLengthM, startM + w);
     if (endM - startM > 0.01) {
       raw.add((startM: startM, endM: endM));
@@ -584,7 +584,7 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
             f.lengthM,
             math.max(0.2, parseNumericMeasureM(op.widthM) ?? 0.8),
           );
-          final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w));
+          final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w)).toDouble();
           final end = start + w;
 
           final iStartW = Point2D(f.innerA.x + f.ux * start, f.innerA.y + f.uy * start);

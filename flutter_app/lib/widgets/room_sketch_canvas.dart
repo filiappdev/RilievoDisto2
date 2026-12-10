@@ -63,8 +63,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       RoomSketchVertex(
         id: makeInternalId('vx'),
         label: 'X',
-        xPct: ((a.xPct + b.xPct) / 2.0).clamp(6.0, 94.0),
-        yPct: ((a.yPct + b.yPct) / 2.0).clamp(6.0, 94.0),
+        xPct: ((a.xPct + b.xPct) / 2.0).clamp(6.0, 94.0).toDouble(),
+        yPct: ((a.yPct + b.yPct) / 2.0).clamp(6.0, 94.0).toDouble(),
       ),
     );
     widget.onChangeVertices(_relabeled(next));
@@ -130,8 +130,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     final pos = details.localPosition;
     if (_draggingVertexIdx != null) {
       final idx = _draggingVertexIdx!;
-      final xPct = ((pos.dx / size.width) * 100.0).clamp(4.0, 96.0);
-      final yPct = ((pos.dy / size.height) * 100.0).clamp(4.0, 96.0);
+      final xPct = ((pos.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
+      final yPct = ((pos.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
       final next = [...widget.room.sketchVertices];
       next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
       widget.onChangeVertices(next);
@@ -193,7 +193,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       final m1 = math.sqrt(v1x * v1x + v1y * v1y);
       final m2 = math.sqrt(v2x * v2x + v2y * v2y);
       if (m1 > 8 && m2 > 8) {
-        final dot = ((v1x * v2x + v1y * v2y) / (m1 * m2)).clamp(-1.0, 1.0);
+        final dot = ((v1x * v2x + v1y * v2y) / (m1 * m2)).clamp(-1.0, 1.0).toDouble();
         final ang = math.acos(dot) * 180.0 / math.pi;
         if (ang > 28) {
           final last = corners.last;
@@ -212,8 +212,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       return RoomSketchVertex(
         id: makeInternalId('vx'),
         label: String.fromCharCode(65 + i),
-        xPct: ((p.dx / size.width) * 100.0).clamp(5.0, 95.0),
-        yPct: ((p.dy / size.height) * 100.0).clamp(5.0, 95.0),
+        xPct: ((p.dx / size.width) * 100.0).clamp(5.0, 95.0).toDouble(),
+        yPct: ((p.dy / size.height) * 100.0).clamp(5.0, 95.0).toDouble(),
       );
     });
   }
@@ -284,7 +284,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                   icon: Icons.zoom_in,
                   label: 'Zoom +',
                   onTap: () => widget.onUpdatePhotoTransform((
-                    zoom: (widget.room.photoZoom * 1.2).clamp(0.5, 4.0),
+                    zoom: (widget.room.photoZoom * 1.2).clamp(0.5, 4.0).toDouble(),
                     panX: widget.room.photoPanX,
                     panY: widget.room.photoPanY,
                   )),
@@ -293,7 +293,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                   icon: Icons.zoom_out,
                   label: 'Zoom -',
                   onTap: () => widget.onUpdatePhotoTransform((
-                    zoom: (widget.room.photoZoom / 1.2).clamp(0.5, 4.0),
+                    zoom: (widget.room.photoZoom / 1.2).clamp(0.5, 4.0).toDouble(),
                     panX: widget.room.photoPanX,
                     panY: widget.room.photoPanY,
                   )),
