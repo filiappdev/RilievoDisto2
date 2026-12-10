@@ -1,0 +1,27 @@
+name: rilievo_disto
+description: App Rilievo Disto in Flutter per acquisizione misure, schema vani, editor CAD in scala, planimetria multi-piano ed export AutoCAD DXF.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  image_picker: ^1.1.2
+  geolocator: ^13.0.1
+  shared_preferences: ^2.3.2
+  path_provider: ^2.1.4
+  share_plus: ^10.0.2
+  archive: ^3.6.1
+  http: ^1.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
