@@ -20,4 +20,10 @@ Il workflow `.github/workflows/build_apk.yml` pubblica automaticamente l'APK su 
 3. **`FIREBASE_TESTER_GROUPS`** *(opzionale)*:
    - Alias del gruppo tester creato in **Firebase Console -> App Distribution -> Tester e gruppi** (es. `testers`), oppure specificabile manualmente al lancio con `workflow_dispatch`.
 
-*(Se `FIREBASE_APP_ID` o `FIREBASE_SERVICE_ACCOUNT` non sono ancora configurati, il workflow compila comunque l'APK senza fallire e mostra un avviso nei log).*
+## 3. Firma Release Android (Keystore)
+Per firmare l'APK con una chiave di release coerente tra un aggiornamento e l'altro, aggiungi anche questi **Repository Secrets**:
+- `ANDROID_KEYSTORE_BASE64`: il file keystore `.jks` / `.p12` codificato in Base64 su una riga.
+- `ANDROID_KEYSTORE_PASSWORD`: la password del keystore (usata anche come password della chiave, salvo impostare separatamente `ANDROID_KEY_PASSWORD`).
+- `ANDROID_KEY_ALIAS`: l'alias della chiave (es. `rilievo-disto`).
+
+*(Se i secret del keystore o di Firebase non sono ancora impostati, il workflow compila comunque l'APK senza fallire e lo carica negli Artifacts).*
