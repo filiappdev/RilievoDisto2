@@ -1,12 +1,35 @@
-name: Build Android APK (Flutter)
+name: Build & Distribute Android APK (Firebase)
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      distribute_to_firebase:
+        description: "Pubblica su Firebase App Distribution"
+        required: false
+        type: boolean
+        default: true
+      tester_groups:
+        description: "Gruppi tester Firebase (es. testers, separati da virgola)"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Note di rilascio per Firebase App Distribution"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-apk:
+  build-and-distribute-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -63,7 +86,7 @@ jobs:
 
       - name: Build Release APK
         working-directory: flutter_app
-        run: flutter build apk --release
+        run: flutter build apk --release --build-number=${{ github.run_number }}
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -71,14 +94,52 @@ jobs:
           name: rilievo-disto-apk
           path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Upload APK to Firebase App Distribution
-        if: env.FIREBASE_APP_ID != '' && env.FIREBASE_SERVICE_ACCOUNT != ''
+      - name: Prepare Firebase App Distribution metadata
+        id: firebase_meta
         env:
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SECRET_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS }}
+          INPUT_DISTRIBUTE: ${{ inputs.distribute_to_firebase }}
+          INPUT_GROUPS: ${{ inputs.tester_groups }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DISTRIBUTE}" = "false" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Distribuzione su Firebase disattivata dall'input manuale."
+            exit 0
+          fi
+
+          if [ -z "$FIREBASE_APP_ID" ] || [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secret FIREBASE_APP_ID o FIREBASE_SERVICE_ACCOUNT mancanti. Aggiungili in Settings -> Secrets and variables -> Actions per pubblicare su Firebase App Distribution (progetto rilievo-disto-app)."
+            exit 0
+          fi
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+          GROUPS="${INPUT_GROUPS:-$SECRET_GROUPS}"
+          echo "groups=$GROUPS" >> "$GITHUB_OUTPUT"
+
+          NOTES="${INPUT_NOTES:-}"
+          if [ -z "$NOTES" ]; then
+            SHORT_SHA="${GITHUB_SHA::7}"
+            FIRST_LINE="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
+            NOTES="Rilievo Disto build #${GITHUB_RUN_NUMBER} (${SHORT_SHA}) - ${FIRST_LINE:-Release da GitHub Actions}"
+          fi
+          {
+            echo "release_notes<<EOF_NOTES"
+            printf '%s\n' "$NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK to Firebase App Distribution
+        if: steps.firebase_meta.outputs.ready == 'true'
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
           appId: ${{ secrets.FIREBASE_APP_ID }}
           serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           file: flutter_app/build/app/outputs/flutter-apk/app-release.apk
-          releaseNotes: "Build automatica Rilievo Disto da GitHub Actions"
+          groups: ${{ steps.firebase_meta.outputs.groups }}
+          releaseNotes: ${{ steps.firebase_meta.outputs.release_notes }}

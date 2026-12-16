@@ -80,6 +80,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'projectId', 'roomId', 'floorId', 'name',
           'ceilingHeightM', 'toleranceMm', 'walls', 'diagonals',
+          'sketchVertices', 'sketchMode',
           'notes', 'updatedAtMillis', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -94,6 +95,8 @@ service cloud.firestore {
         data.toleranceMm is number && data.toleranceMm >= 1 && data.toleranceMm <= 50 &&
         data.walls is list && data.walls.size() <= 24 && (data.walls.size() == 0 || data.walls[0] is map) &&
         data.diagonals is list && data.diagonals.size() <= 20 && (data.diagonals.size() == 0 || data.diagonals[0] is map) &&
+        (!('sketchVertices' in data) || data.sketchVertices == null || (data.sketchVertices is list && data.sketchVertices.size() <= 20 && (data.sketchVertices.size() == 0 || data.sketchVertices[0] is map))) &&
+        (!('sketchMode' in data) || (data.sketchMode is string && data.sketchMode.size() <= 16 && data.sketchMode in ['DRAW', 'PHOTO'])) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
         data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
         data.createdAt is timestamp &&
@@ -196,7 +199,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'floorId', 'name', 'ceilingHeightM', 'toleranceMm',
-          'walls', 'diagonals', 'notes', 'updatedAtMillis', 'updatedAt'
+          'walls', 'diagonals', 'sketchVertices', 'sketchMode',
+          'notes', 'updatedAtMillis', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(roomId);
     }

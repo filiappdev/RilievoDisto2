@@ -3,13 +3,21 @@
 Questa cartella (`flutter_app/`) contiene l'applicazione Flutter nativa per Android.
 
 ## 1. Build APK automatica su GitHub Actions
-Ad ogni push su `main` / `master` (o avvio manuale da **Actions -> Build Android APK (Flutter) -> Run workflow**):
-1. Viene generato il file `flutter_app/build/app/outputs/flutter-apk/app-release.apk`.
-2. L'APK è subito scaricabile nella sezione **Artifacts** (`rilievo-disto-apk`) della run su GitHub.
+Ad ogni push su `main` / `master` (o avvio manuale da **Actions -> Build & Distribute Android APK (Firebase) -> Run workflow**):
+1. Viene generato il file `flutter_app/build/app/outputs/flutter-apk/app-release.apk` con `--build-number` incrementale.
+2. L'APK è scaricabile nella sezione **Artifacts** (`rilievo-disto-apk`) della run su GitHub.
 
-## 2. Upload automatico su Firebase App Distribution
-Il workflow `.github/workflows/build_apk.yml` carica automaticamente l'APK anche su **Firebase App Distribution** non appena aggiungi questi 2 **Repository Secrets** su GitHub (**Settings -> Secrets and variables -> Actions -> New repository secret**):
-- `FIREBASE_APP_ID`: l'App ID Android dalla Console Firebase (**Impostazioni progetto -> Le tue app -> Aggiungi app Android** con package `it.rilievodisto.rilievo_disto`, formato `1:...:android:...`).
-- `FIREBASE_SERVICE_ACCOUNT`: l'intero contenuto JSON della chiave di un Service Account Google Cloud con ruolo **Firebase App Distribution Admin**.
+## 2. Pubblicazione automatica su Firebase App Distribution
+Il workflow `.github/workflows/build_apk.yml` pubblica automaticamente l'APK su **Firebase App Distribution** nel progetto **`rilievo-disto-app`** (Project Number `925142833898`) appena imposti questi **Repository Secrets** su GitHub (**Settings -> Secrets and variables -> Actions -> New repository secret**):
 
-*(Finché questi due secret non sono impostati, il workflow compila comunque l'APK senza errori e te lo mette a disposizione negli Artifacts di GitHub).*
+1. **`FIREBASE_APP_ID`** *(obbligatorio)*:
+   - Apri Firebase Console -> progetto **`rilievo-disto-app`** -> **Impostazioni progetto -> Le tue app -> Aggiungi app Android**.
+   - Inserisci come nome pacchetto: `it.rilievodisto.rilievo_disto`.
+   - Copia l'**ID app** generato (formato `1:925142833898:android:...`).
+2. **`FIREBASE_SERVICE_ACCOUNT`** *(obbligatorio)*:
+   - In Google Cloud Console (progetto **`rilievo-disto-app`**) -> **IAM e amministrazione -> Account di servizio**, crea un account di servizio con ruolo **Amministratore distribuzione app Firebase** (`roles/firebaseappdistro.admin`).
+   - Genera una chiave **JSON** e incolla l'intero contenuto del file JSON nel secret `FIREBASE_SERVICE_ACCOUNT`.
+3. **`FIREBASE_TESTER_GROUPS`** *(opzionale)*:
+   - Alias del gruppo tester creato in **Firebase Console -> App Distribution -> Tester e gruppi** (es. `testers`), oppure specificabile manualmente al lancio con `workflow_dispatch`.
+
+*(Se `FIREBASE_APP_ID` o `FIREBASE_SERVICE_ACCOUNT` non sono ancora configurati, il workflow compila comunque l'APK senza fallire e mostra un avviso nei log).*

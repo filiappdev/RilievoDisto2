@@ -142,6 +142,16 @@
           "type": "array",
           "items": { "type": "object" }
         },
+        "sketchVertices": {
+          "type": "array",
+          "description": "Optional polygon vertices for the room sketch.",
+          "items": { "type": "object" }
+        },
+        "sketchMode": {
+          "type": "string",
+          "enum": ["DRAW", "PHOTO"],
+          "maxLength": 16
+        },
         "notes": {
           "type": "string",
           "maxLength": 500

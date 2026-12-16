@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0513434910",
-  "appId": "1:190255394274:web:1727269d3a695b8be0ddbb",
-  "apiKey": "AIzaSyDp2yHELM8W1VULccgX9QLTM86-JLOEUGc",
-  "authDomain": "gen-lang-client-0513434910.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-rilievodistoapp-00dfae30-ebcf-4b7d-befb-465b124faba2",
-  "storageBucket": "gen-lang-client-0513434910.firebasestorage.app",
-  "messagingSenderId": "190255394274",
+  "projectId": "rilievo-disto-app",
+  "appId": "1:925142833898:web:a2089ea86afebdc0689593",
+  "apiKey": "AIzaSyDWiWelHB2j5cJo_0KIENQOE99Vvir3xPk",
+  "authDomain": "rilievo-disto-app.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-rilievodistoapp-dfd4e6ea-1e26-4486-b6b5-53e1fe6fc178",
+  "storageBucket": "rilievo-disto-app.firebasestorage.app",
+  "messagingSenderId": "925142833898",
   "measurementId": "",
-  "oAuthClientId": "190255394274-t336l3ksl25cs81if225padfogc0kml6.apps.googleusercontent.com",
+  "oAuthClientId": "925142833898-4sut98i5l62t9gor3k34187kbinol9n3.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }
