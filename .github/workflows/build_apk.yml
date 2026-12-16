@@ -50,7 +50,7 @@ jobs:
       - name: Generate Android runner & configure permissions
         working-directory: flutter_app
         run: |
-          flutter create --platforms=android --org it.rilievodisto .
+          flutter create --platforms=android --org com.example .
           mkdir -p test
           cat <<'EOF' > test/widget_test.dart
           import 'package:flutter_test/flutter_test.dart';

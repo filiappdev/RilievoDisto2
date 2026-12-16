@@ -12,7 +12,7 @@ Il workflow `.github/workflows/build_apk.yml` pubblica automaticamente l'APK su 
 
 1. **`FIREBASE_APP_ID`** *(obbligatorio)*:
    - Apri Firebase Console -> progetto **`rilievo-disto-app`** -> **Impostazioni progetto -> Le tue app -> Aggiungi app Android**.
-   - Inserisci come nome pacchetto: `it.rilievodisto.rilievo_disto`.
+   - Inserisci come nome pacchetto: `com.example.rilievo_disto`.
    - Copia l'**ID app** generato (formato `1:925142833898:android:...`).
 2. **`FIREBASE_SERVICE_ACCOUNT`** *(obbligatorio)*:
    - In Google Cloud Console (progetto **`rilievo-disto-app`**) -> **IAM e amministrazione -> Account di servizio**, crea un account di servizio con ruolo **Amministratore distribuzione app Firebase** (`roles/firebaseappdistro.admin`).
