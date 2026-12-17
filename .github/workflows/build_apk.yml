@@ -322,8 +322,8 @@ jobs:
         env:
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          SECRET_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS }}
-          SECRET_TESTERS: ${{ secrets.FIREBASE_TESTERS }}
+          SECRET_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS || secrets.FIREBASE_TESTERS_GROUP || vars.FIREBASE_TESTER_GROUPS || vars.FIREBASE_TESTERS_GROUP }}
+          SECRET_TESTERS: ${{ secrets.FIREBASE_TESTERS || vars.FIREBASE_TESTERS }}
           INPUT_DISTRIBUTE: ${{ inputs.distribute_to_firebase }}
           INPUT_GROUPS: ${{ inputs.tester_groups }}
           INPUT_TESTERS: ${{ inputs.testers }}
@@ -365,14 +365,24 @@ jobs:
               print(f"::warning::Il service account appartiene al progetto '{sa.get('project_id')}' invece di 'rilievo-disto-app'.")
           else:
               print("Firebase pre-flight OK: appId Android e Service Account per rilievo-disto-app validati.")
+
+          def clean_csv(raw: str) -> str:
+              items = [part.strip() for part in raw.replace("\r", "\n").replace("\n", ",").split(",") if part.strip()]
+              return ",".join(items)
+
+          raw_groups = os.environ.get("INPUT_GROUPS") or os.environ.get("SECRET_GROUPS") or ""
+          raw_testers = os.environ.get("INPUT_TESTERS") or os.environ.get("SECRET_TESTERS") or ""
+          groups = clean_csv(raw_groups)
+          testers = clean_csv(raw_testers)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("ready=true\n")
+              fh.write(f"groups={groups}\n")
+              fh.write(f"testers={testers}\n")
+
+          print(f"Firebase App Distribution groups: '{groups or '(nessuno)'}'")
+          print(f"Firebase App Distribution testers count: {len(testers.split(',')) if testers else 0}")
           PY
-
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-
-          GROUPS="$(printf '%s' "${INPUT_GROUPS:-$SECRET_GROUPS}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-          TESTERS="$(printf '%s' "${INPUT_TESTERS:-$SECRET_TESTERS}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-          echo "groups=$GROUPS" >> "$GITHUB_OUTPUT"
-          echo "testers=$TESTERS" >> "$GITHUB_OUTPUT"
 
           NOTES="${INPUT_NOTES:-}"
           if [ -z "$NOTES" ]; then
@@ -412,4 +422,9 @@ jobs:
             ARGS+=("--testers" "$TESTERS")
           fi
 
-          npx -y firebase-tools@latest appdistribution:distribute "${ARGS[@]}"
+          if ! npx -y firebase-tools@latest appdistribution:distribute "${ARGS[@]}"; then
+            if [ -n "$GROUPS" ] || [ -n "$TESTERS" ]; then
+              echo "::error::Distribuzione fallita. Se l'errore è 404 su :distribute, verifica in Firebase Console -> App Distribution -> Tester e gruppi che esista esattamente l'alias gruppo '$GROUPS' o che le email tester siano valide."
+            fi
+            exit 1
+          fi

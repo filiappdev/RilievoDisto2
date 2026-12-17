@@ -17,8 +17,10 @@ Il workflow `.github/workflows/build_apk.yml` pubblica automaticamente l'APK su 
 2. **`FIREBASE_SERVICE_ACCOUNT`** *(obbligatorio)*:
    - In Google Cloud Console (progetto **`rilievo-disto-app`**) -> **IAM e amministrazione -> Account di servizio**, crea un account di servizio con ruolo **Amministratore distribuzione app Firebase** (`roles/firebaseappdistro.admin`).
    - Genera una chiave **JSON** e incolla l'intero contenuto del file JSON nel secret `FIREBASE_SERVICE_ACCOUNT`.
-3. **`FIREBASE_TESTER_GROUPS`** *(opzionale)*:
-   - Alias del gruppo tester creato in **Firebase Console -> App Distribution -> Tester e gruppi** (es. `testers`), oppure specificabile manualmente al lancio con `workflow_dispatch`.
+3. **`FIREBASE_TESTER_GROUPS`** (o `FIREBASE_TESTERS_GROUP`, *opzionale*, in Secrets o Variables):
+   - Alias esatto del gruppo tester creato in **Firebase Console -> App Distribution -> Tester e gruppi** (es. `testers`, senza spazi o virgole finali), oppure specificabile manualmente al lancio con `workflow_dispatch`.
+4. **`FIREBASE_TESTERS`** (*opzionale*, in Secrets o Variables):
+   - Elenco di email tester separate da virgola.
 
 ## 3. Firma Release Android (Keystore)
 Per firmare l'APK con una chiave di release coerente tra un aggiornamento e l'altro, aggiungi anche questi **Repository Secrets**:
