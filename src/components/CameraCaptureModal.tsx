@@ -218,7 +218,7 @@ export function CameraCaptureModal({
       className="fixed inset-0 z-50 flex flex-col bg-black text-white"
     >
       {/* Top Bar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 px-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {mode === 'SCREEN_OCR' && (
             <img
@@ -326,7 +326,7 @@ export function CameraCaptureModal({
       </div>
 
       {/* Bottom Controls */}
-      <div className="flex flex-col items-center gap-3 p-4">
+      <div className="flex flex-col items-center gap-3 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
         <p className="text-center text-[13px] text-[#D6D3D1]">
           {isCrosshairMode
             ? 'Tocca o trascina per spostare il mirino live, poi scatta.'

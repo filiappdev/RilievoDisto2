@@ -1,6 +1,220 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import '../models/survey_models.dart';
+
+Future<void> showProjectsManagerDialog({
+  required BuildContext context,
+  required SurveyProject activeProject,
+  required List<SurveyProject> projects,
+  required ValueChanged<String> onSelectProject,
+  required VoidCallback onCreateProject,
+  required ValueChanged<String> onDeleteProject,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Gestione Cantieri'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ListView.separated(
+          shrinkWrap: true,
+          itemCount: projects.length,
+          separatorBuilder: (_, __) => const Divider(height: 1),
+          itemBuilder: (_, idx) {
+            final p = projects[idx];
+            final isSelected = p.id == activeProject.id;
+            return ListTile(
+              dense: true,
+              selected: isSelected,
+              title: Text(
+                p.projectTitle.isEmpty ? 'Cantiere senza nome' : p.projectTitle,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                '${p.surveyMode == SurveyMode.internoPlanimetrico ? "Interno" : "Esterno"} · ${p.distoModel.shortLabel}',
+              ),
+              trailing: projects.length > 1
+                  ? IconButton(
+                      icon: const Icon(Icons.delete_outline, color: Color(0xFFE30613)),
+                      onPressed: () {
+                        onDeleteProject(p.id);
+                        Navigator.of(ctx).pop();
+                      },
+                    )
+                  : null,
+              onTap: () {
+                onSelectProject(p.id);
+                Navigator.of(ctx).pop();
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Chiudi'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+          onPressed: () {
+            onCreateProject();
+            Navigator.of(ctx).pop();
+          },
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text('Nuovo cantiere'),
+        ),
+      ],
+    ),
+  );
+}
+
+class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
+  final SurveyProject activeProject;
+  final List<SurveyProject> projects;
+  final bool isDarkTheme;
+  final VoidCallback onToggleTheme;
+  final ValueChanged<String> onSelectProject;
+  final VoidCallback onCreateProject;
+  final ValueChanged<String> onDeleteProject;
+
+  const SurveyAppBar({
+    super.key,
+    required this.activeProject,
+    required this.projects,
+    required this.isDarkTheme,
+    required this.onToggleTheme,
+    required this.onSelectProject,
+    required this.onCreateProject,
+    required this.onDeleteProject,
+  });
+
+  @override
+  Size get preferredSize => const Size.fromHeight(60);
+
+  @override
+  Widget build(BuildContext context) {
+    final isInterno =
+        activeProject.surveyMode == SurveyMode.internoPlanimetrico;
+    final titleDisplay = activeProject.projectTitle.trim().isEmpty
+        ? 'Nuovo cantiere'
+        : activeProject.projectTitle.trim();
+
+    return AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: const Color(0xFF1C1E22),
+      surfaceTintColor: Colors.transparent,
+      foregroundColor: Colors.white,
+      elevation: 3,
+      shadowColor: Colors.black54,
+      toolbarHeight: 56,
+      titleSpacing: 12,
+      systemOverlayStyle: const SystemUiOverlayStyle(
+        statusBarColor: Color(0xFF1C1E22),
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+      ),
+      title: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const RadialGradient(
+                colors: [Color(0xFFFF303D), Color(0xFFB3000B)],
+              ),
+              border: Border.all(color: Colors.white70, width: 1.5),
+            ),
+            alignment: Alignment.center,
+            child: const Text(
+              'Leica',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w800,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Rilievo Disto',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    height: 1.15,
+                  ),
+                ),
+                Text(
+                  '$titleDisplay · ${isInterno ? "Interno" : "Esterno"} · ${activeProject.distoModel.shortLabel}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFCBD5E1),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        IconButton(
+          onPressed: () => showProjectsManagerDialog(
+            context: context,
+            activeProject: activeProject,
+            projects: projects,
+            onSelectProject: onSelectProject,
+            onCreateProject: onCreateProject,
+            onDeleteProject: onDeleteProject,
+          ),
+          icon: const Icon(Icons.folder_outlined, color: Colors.white70, size: 22),
+          tooltip: 'Cantieri',
+        ),
+        IconButton(
+          onPressed: onToggleTheme,
+          icon: Icon(
+            isDarkTheme ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
+            color: Colors.white70,
+            size: 22,
+          ),
+          tooltip: 'Tema',
+        ),
+        const SizedBox(width: 4),
+      ],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              height: 1.5,
+              width: double.infinity,
+              color: const Color(0xFFFACC15).withAlpha(220),
+            ),
+            Container(
+              height: 2.5,
+              width: double.infinity,
+              color: const Color(0xFFE30613),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class SurveyHeader extends StatefulWidget {
   final SurveyProject activeProject;
@@ -100,62 +314,13 @@ class _SurveyHeaderState extends State<SurveyHeader> {
   }
 
   void _openProjectsDialog() {
-    showDialog<void>(
+    showProjectsManagerDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Gestione Cantieri'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView.separated(
-            shrinkWrap: true,
-            itemCount: widget.projects.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (_, idx) {
-              final p = widget.projects[idx];
-              final isSelected = p.id == widget.activeProject.id;
-              return ListTile(
-                dense: true,
-                selected: isSelected,
-                title: Text(
-                  p.projectTitle.isEmpty ? 'Cantiere senza nome' : p.projectTitle,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  '${p.surveyMode == SurveyMode.internoPlanimetrico ? "Interno" : "Esterno"} · ${p.distoModel.shortLabel}',
-                ),
-                trailing: widget.projects.length > 1
-                    ? IconButton(
-                        icon: const Icon(Icons.delete_outline, color: Color(0xFFE30613)),
-                        onPressed: () {
-                          widget.onDeleteProject(p.id);
-                          Navigator.of(ctx).pop();
-                        },
-                      )
-                    : null,
-                onTap: () {
-                  widget.onSelectProject(p.id);
-                  Navigator.of(ctx).pop();
-                },
-              );
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Chiudi'),
-          ),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
-            onPressed: () {
-              widget.onCreateProject();
-              Navigator.of(ctx).pop();
-            },
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('Nuovo cantiere'),
-          ),
-        ],
-      ),
+      activeProject: widget.activeProject,
+      projects: widget.projects,
+      onSelectProject: widget.onSelectProject,
+      onCreateProject: widget.onCreateProject,
+      onDeleteProject: widget.onDeleteProject,
     );
   }
 
@@ -189,103 +354,6 @@ class _SurveyHeaderState extends State<SurveyHeader> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Top Leica Bar
-          Container(
-            decoration: const BoxDecoration(
-              color: Color(0xFF1E2329),
-              border: Border(
-                top: BorderSide(color: Color(0xFFE30613), width: 2.5),
-                left: BorderSide(color: Color(0xFFE30613), width: 2.5),
-                right: BorderSide(color: Color(0xFFE30613), width: 2.5),
-                bottom: BorderSide(color: Color(0xFFE30613), width: 2.5),
-              ),
-            ),
-            child: Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                Positioned.fill(
-                  child: Center(
-                    child: Container(
-                      height: 1.5,
-                      color: const Color(0xFFFACC15).withAlpha(180),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: const RadialGradient(
-                            colors: [Color(0xFFFF303D), Color(0xFFB3000B)],
-                          ),
-                          border: Border.all(color: Colors.white70, width: 1.5),
-                        ),
-                        alignment: Alignment.center,
-                        child: const Text(
-                          'Leica',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Rilievo Disto',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                height: 1.15,
-                              ),
-                            ),
-                            Text(
-                              'Rilievo CAD, schema vani & export DXF',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Color(0xFFCBD5E1),
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _openProjectsDialog,
-                        icon: const Icon(Icons.settings_outlined,
-                            color: Colors.white70, size: 20),
-                        tooltip: 'Cantieri',
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: widget.onToggleTheme,
-                        icon: Icon(
-                          isDark ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
-                          color: Colors.white70,
-                          size: 20,
-                        ),
-                        tooltip: 'Tema',
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
 
           // Compact metadata bar
           Padding(

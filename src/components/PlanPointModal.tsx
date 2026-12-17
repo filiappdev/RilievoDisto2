@@ -199,7 +199,7 @@ export function PlanPointModal({
       aria-modal="true"
       className="fixed inset-0 z-50 flex flex-col bg-black text-white"
     >
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -279,7 +279,7 @@ export function PlanPointModal({
         </div>
       </div>
 
-      <div className="rounded-t-[20px] bg-[#1C1917] px-4 py-3.5">
+      <div className="rounded-t-[20px] bg-[#1C1917] px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
         <div className="mx-auto max-w-2xl space-y-2.5">
           {/* Pin 2 (DA) | Pin 3 (A) Selector */}
           <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#44403C] bg-[#292420] p-1">

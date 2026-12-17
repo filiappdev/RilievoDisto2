@@ -12,7 +12,11 @@ import { PhotoPreviewModal } from './components/PhotoPreviewModal';
 import { PlanPointModal } from './components/PlanPointModal';
 import { ProjectsBottomBar } from './components/ProjectsBottomBar';
 import { ProjectsManagerModal } from './components/ProjectsManagerModal';
-import { SurveyHeader, HeaderUserProfile } from './components/SurveyHeader';
+import {
+  SurveyHeader,
+  SurveyToolbar,
+  HeaderUserProfile,
+} from './components/SurveyHeader';
 import { SurveyModeModal } from './components/SurveyModeModal';
 import { TableAndExportPane } from './components/TableAndExportPane';
 import {
@@ -1673,6 +1677,8 @@ export function App() {
       }
     : null;
 
+  const isWideWorkspace = selectedTab === 3 && isInternoMode;
+
   return (
     <div className="min-h-screen bg-[#ECEAE6] text-[#1C1917] dark:bg-[#141210] dark:text-[#F5F5F4]">
       <input
@@ -1683,10 +1689,27 @@ export function App() {
         className="hidden"
       />
 
-      {/* Unified Single-Column Handheld / Compact Layout matching reference view */}
+      {/* Native Android Pinned TopAppBar / Toolbar with status-bar safe area */}
+      <SurveyToolbar
+        projectTitle={activeProject.projectTitle}
+        surveyMode={activeProject.surveyMode}
+        distoModel={activeProject.distoModel}
+        isDarkTheme={settings.isDarkTheme}
+        user={headerUser}
+        isAuthBusy={isAuthBusy}
+        isOnline={isOnline}
+        isSyncing={isSyncing}
+        isWide={isWideWorkspace}
+        onToggleTheme={toggleDarkTheme}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onOpenSettings={handleOpenSettings}
+      />
+
+      {/* Unified Single-Column Handheld / Compact Layout with safe-area padding */}
       <div
-        className={`mx-auto flex flex-col gap-1.5 px-2 pt-2 pb-[68px] sm:gap-2 sm:p-3 sm:pb-[72px] ${
-          selectedTab === 3 && isInternoMode ? 'max-w-[1160px]' : 'max-w-[600px]'
+        className={`mx-auto flex flex-col gap-1.5 pt-2 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] sm:gap-2 sm:pt-3 sm:pl-[max(0.75rem,env(safe-area-inset-left,0px))] sm:pr-[max(0.75rem,env(safe-area-inset-right,0px))] ${
+          isWideWorkspace ? 'max-w-[1160px]' : 'max-w-[600px]'
         }`}
       >
         <div className="mx-auto w-full max-w-[600px]">
@@ -1702,9 +1725,7 @@ export function App() {
             photoSource={photoSource}
             plan1ImgPath={activeProject.plan1ImgPath}
             plan2ImgPath={activeProject.plan2ImgPath}
-            isDarkTheme={settings.isDarkTheme}
             user={headerUser}
-            isAuthBusy={isAuthBusy}
             isOnline={isOnline}
             pendingSyncCount={syncQueue.length}
             isSyncing={isSyncing}
@@ -1724,10 +1745,6 @@ export function App() {
             onPreviewPhoto={(path, title) => setPreviewPhoto({ path, title })}
             onUnlockProject={() => handleSelectProject(activeProject.id, true)}
             onOpenProjectsManager={() => setIsProjectsModalOpen(true)}
-            onToggleTheme={toggleDarkTheme}
-            onSignIn={handleSignIn}
-            onSignOut={handleSignOut}
-            onOpenSettings={handleOpenSettings}
           />
         </div>
 
@@ -1871,22 +1888,30 @@ export function App() {
         )}
       </div>
 
-      {/* Fixed Bottom Navigation Bar */}
+      {/* Fixed Bottom Navigation Bar (Material 3 Android NavigationBar + Safe Area) */}
       <nav
         aria-label="Navigazione principale"
-        className="fixed inset-x-0 bottom-0 z-30 h-14 border-t border-[#A8A29E]/40 bg-[#FAF9F6] dark:border-[#57534E]/60 dark:bg-[#1E1B18]"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#A8A29E]/40 bg-[#FAF9F6]/95 backdrop-blur-md shadow-[0_-2px_10px_rgba(0,0,0,0.06)] safe-area-bottom pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] dark:border-[#57534E]/60 dark:bg-[#1E1B18]/95 dark:shadow-[0_-2px_12px_rgba(0,0,0,0.3)]"
       >
-        <div className="mx-auto flex h-full w-full max-w-[600px]">
+        <div className="mx-auto flex h-[60px] w-full max-w-[600px] items-center">
           <button
             type="button"
             onClick={() => setSelectedTab(0)}
-            className={`flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+            className={`group flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] font-bold transition-transform active:scale-95 whitespace-nowrap ${
               selectedTab === 0
                 ? 'text-[#EA580C] dark:text-[#FB923C]'
                 : 'text-[#57534E] dark:text-[#A8A29E]'
             }`}
           >
-            <Camera className="h-5 w-5" />
+            <span
+              className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                selectedTab === 0
+                  ? 'bg-[#EA580C]/14 dark:bg-[#FB923C]/18'
+                  : 'group-hover:bg-black/5 dark:group-hover:bg-white/5'
+              }`}
+            >
+              <Camera className="h-[18px] w-[18px]" />
+            </span>
             <span>Acquisizione</span>
           </button>
 
@@ -1894,13 +1919,21 @@ export function App() {
             <button
               type="button"
               onClick={() => setSelectedTab(3)}
-              className={`flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+              className={`group flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] font-bold transition-transform active:scale-95 whitespace-nowrap ${
                 selectedTab === 3
                   ? 'text-[#EA580C] dark:text-[#FB923C]'
                   : 'text-[#57534E] dark:text-[#A8A29E]'
               }`}
             >
-              <Layers className="h-5 w-5" />
+              <span
+                className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                  selectedTab === 3
+                    ? 'bg-[#EA580C]/14 dark:bg-[#FB923C]/18'
+                    : 'group-hover:bg-black/5 dark:group-hover:bg-white/5'
+                }`}
+              >
+                <Layers className="h-[18px] w-[18px]" />
+              </span>
               <span>Planimetria</span>
             </button>
           )}
@@ -1908,33 +1941,47 @@ export function App() {
           <button
             type="button"
             onClick={() => setSelectedTab(1)}
-            className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+            className={`group relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] font-bold transition-transform active:scale-95 whitespace-nowrap ${
               selectedTab === 1
                 ? 'text-[#EA580C] dark:text-[#FB923C]'
                 : 'text-[#57534E] dark:text-[#A8A29E]'
             }`}
           >
-            <div className="relative">
-              <Table2 className="h-5 w-5" />
+            <span
+              className={`relative flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                selectedTab === 1
+                  ? 'bg-[#EA580C]/14 dark:bg-[#FB923C]/18'
+                  : 'group-hover:bg-black/5 dark:group-hover:bg-white/5'
+              }`}
+            >
+              <Table2 className="h-[18px] w-[18px]" />
               {navBadgeCount > 0 && (
-                <span className="absolute -top-1.5 -right-3 flex min-w-[18px] items-center justify-center rounded-full bg-[#EA580C] px-1 font-mono text-[10px] font-bold tabular-nums text-white dark:bg-[#FB923C] dark:text-[#2B1204]">
+                <span className="absolute -top-0.5 right-0.5 flex min-w-[17px] items-center justify-center rounded-full bg-[#EA580C] px-1 font-mono text-[10px] font-bold tabular-nums text-white dark:bg-[#FB923C] dark:text-[#2B1204]">
                   {navBadgeCount}
                 </span>
               )}
-            </div>
+            </span>
             <span>Tabella</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSelectedTab(2)}
-            className={`flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+            className={`group flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] font-bold transition-transform active:scale-95 whitespace-nowrap ${
               selectedTab === 2
                 ? 'text-[#EA580C] dark:text-[#FB923C]'
                 : 'text-[#57534E] dark:text-[#A8A29E]'
             }`}
           >
-            <Settings className="h-5 w-5" />
+            <span
+              className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                selectedTab === 2
+                  ? 'bg-[#EA580C]/14 dark:bg-[#FB923C]/18'
+                  : 'group-hover:bg-black/5 dark:group-hover:bg-white/5'
+              }`}
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </span>
             <span>Impostazioni</span>
           </button>
         </div>
@@ -2089,7 +2136,7 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#1C1917] px-4 py-2.5 text-sm font-medium text-white shadow-lg dark:bg-[#F5F5F4] dark:text-[#1C1917]"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-[#1C1917] px-4 py-2.5 text-center text-sm font-medium text-white shadow-lg dark:bg-[#F5F5F4] dark:text-[#1C1917]"
         >
           {toastMessage}
         </div>

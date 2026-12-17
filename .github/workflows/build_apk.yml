@@ -306,7 +306,10 @@ jobs:
 
       - name: Build Release APK
         working-directory: flutter_app
-        run: flutter build apk --release --build-number=${{ github.run_number }}
+        run: |
+          TS="$(date +%s)"
+          echo "Building version 1.0.${TS}+${TS}"
+          flutter build apk --release --build-name="1.0.${TS}" --build-number="${TS}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

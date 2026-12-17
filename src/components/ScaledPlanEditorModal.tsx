@@ -1111,7 +1111,7 @@ export function ScaledPlanEditorModal({
       className="fixed inset-0 z-50 flex flex-col bg-[#F5F4F0] text-slate-900 dark:bg-[#12100E] dark:text-slate-100 select-none"
     >
       {/* TOP TOOLBAR: Top-left Door & Window Figurines + Title + Zoom + Close */}
-      <header className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 bg-white dark:bg-[#1C1917] border-b border-slate-200 dark:border-stone-800 shadow-sm shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5 bg-white dark:bg-[#1C1917] border-b border-slate-200 dark:border-stone-800 shadow-sm shrink-0">
         {/* TOP-LEFT: Two draggable figurines (Porta & Finestra) */}
         <div className="flex items-center gap-2">
           <div
@@ -2042,7 +2042,7 @@ export function ScaledPlanEditorModal({
         {selectedQuoteData && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-3 left-3 right-3 sm:left-auto sm:right-4 sm:bottom-4 sm:w-88 bg-white dark:bg-[#1C1917] border border-slate-200 dark:border-stone-700 rounded-2xl p-3.5 shadow-xl z-20 flex flex-col gap-2.5"
+            className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-3 right-3 sm:left-auto sm:right-4 sm:bottom-4 sm:w-88 bg-white dark:bg-[#1C1917] border border-slate-200 dark:border-stone-700 rounded-2xl p-3.5 shadow-xl z-20 flex flex-col gap-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">

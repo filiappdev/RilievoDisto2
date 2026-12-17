@@ -22,7 +22,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import leicaBadgeImg from '../assets/images/rilievo_disto_icon_1797467932495.jpg';
+import leicaBadgeImg from '../assets/images/leica_camera_executive_icon_1797498699627.jpg';
 import {
   DistoModel,
   PhotoSource,
@@ -37,92 +37,41 @@ export interface HeaderUserProfile {
   uid?: string;
 }
 
-interface SurveyHeaderProps {
+interface SurveyToolbarProps {
   projectTitle: string;
-  projectStatus: ProjectStatus;
   surveyMode: SurveyMode;
-  savedProjectsCount: number;
-  surveyDateTime: string;
-  startCoordinates: string;
-  isLocating: boolean;
   distoModel: DistoModel;
-  photoSource: PhotoSource;
-  plan1ImgPath: string | null;
-  plan2ImgPath: string | null;
   isDarkTheme: boolean;
   user: HeaderUserProfile | null;
   isAuthBusy: boolean;
   isOnline?: boolean;
-  pendingSyncCount?: number;
   isSyncing?: boolean;
-  canInstallPwa?: boolean;
-  onInstallPwa?: () => void;
-  onSyncNow?: () => void;
-  onProjectTitleChanged: (title: string) => void;
-  onSurveyModeChanged: (mode: SurveyMode) => void;
-  onSurveyDateTimeChanged: (dateTime: string) => void;
-  onRefreshSurveyDateTime: () => void;
-  onStartCoordinatesChanged: (coords: string) => void;
-  onCaptureCoordinates: () => void;
-  onDistoModelChanged: (model: DistoModel) => void;
-  onPhotoSourceChanged: (source: PhotoSource) => void;
-  onCapturePlan: (planNumber: 1 | 2) => void;
-  onRemovePlan: (planNumber: 1 | 2) => void;
-  onPreviewPhoto: (path: string, title: string) => void;
-  onUnlockProject: () => void;
-  onOpenProjectsManager: () => void;
+  isWide?: boolean;
   onToggleTheme: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onOpenSettings: () => void;
 }
 
-export function SurveyHeader({
+export function SurveyToolbar({
   projectTitle,
-  projectStatus,
   surveyMode,
-  savedProjectsCount,
-  surveyDateTime,
-  startCoordinates,
-  isLocating,
   distoModel,
-  photoSource,
-  plan1ImgPath,
-  plan2ImgPath,
   isDarkTheme,
   user,
   isAuthBusy,
   isOnline = true,
-  pendingSyncCount = 0,
   isSyncing = false,
-  canInstallPwa = false,
-  onInstallPwa,
-  onSyncNow,
-  onProjectTitleChanged,
-  onSurveyModeChanged,
-  onSurveyDateTimeChanged,
-  onRefreshSurveyDateTime,
-  onStartCoordinatesChanged,
-  onCaptureCoordinates,
-  onDistoModelChanged,
-  onPhotoSourceChanged,
-  onCapturePlan,
-  onRemovePlan,
-  onPreviewPhoto,
-  onUnlockProject,
-  onOpenProjectsManager,
+  isWide = false,
   onToggleTheme,
   onSignIn,
   onSignOut,
   onOpenSettings,
-}: SurveyHeaderProps) {
+}: SurveyToolbarProps) {
   const [badgeImgFailed, setBadgeImgFailed] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
-  const isClosed = projectStatus === 'CLOSED';
-  const loadedPlansCount = (plan1ImgPath ? 1 : 0) + (plan2ImgPath ? 1 : 0);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -154,202 +103,304 @@ export function SurveyHeader({
     user?.email?.split('@')[0] ||
     'Account';
 
+  const modeLabel =
+    surveyMode === 'INTERNO_PLANIMETRICO' ? 'Interno' : 'Esterno';
+  const distoLabel = distoModel === 'CLASSIC' ? 'Classic' : 'D5';
+  const subtitleText = projectTitle.trim()
+    ? `${projectTitle.trim()} · ${modeLabel} · ${distoLabel}`
+    : `Rilievo ${modeLabel} · ${distoLabel}`;
+
   return (
-    <section className="rounded-[16px] border border-[#A8A29E]/45 bg-[#FAF9F6] dark:border-[#57534E]/60 dark:bg-[#1E1B18]">
-      {/* Leica DISTO dark grey header with red outline & centered yellow line */}
-      <div className="relative rounded-t-[15px] border-2 border-[#E30613] bg-[#26282C]">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-1/2 z-0 h-[2px] -translate-y-1/2 bg-[#FACC15]"
-        />
+    <header className="sticky top-0 z-30 w-full bg-[#1C1E22] text-white shadow-[0_2px_10px_rgba(0,0,0,0.28)] safe-area-top">
+      <div
+        className={`mx-auto flex min-h-[56px] w-full items-center gap-2.5 py-1.5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] ${
+          isWide ? 'max-w-[1160px]' : 'max-w-[600px]'
+        }`}
+      >
+        <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-[1.5px] border-white/85 bg-white shadow-[0_2px_8px_rgba(227,6,19,0.35)]">
+          {!badgeImgFailed ? (
+            <img
+              src={leicaBadgeImg}
+              alt="Badge Rilievo Disto"
+              referrerPolicy="no-referrer"
+              onError={() => setBadgeImgFailed(true)}
+              className="h-full w-full scale-[1.06] object-contain"
+            />
+          ) : (
+            <span className="font-serif text-[11px] font-bold italic tracking-tight text-[#E30613]">
+              Leica
+            </span>
+          )}
+        </div>
 
-        <div className="relative z-10 flex items-center gap-2.5 px-3 py-2">
-          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-[1.5px] border-white/85 bg-[#E30613] shadow-[0_2px_10px_rgba(227,6,19,0.45)]">
-            {!badgeImgFailed ? (
-              <img
-                src={leicaBadgeImg}
-                alt="Badge Rilievo Disto"
-                referrerPolicy="no-referrer"
-                onError={() => setBadgeImgFailed(true)}
-                className="h-full w-full scale-[1.38] object-cover"
-              />
-            ) : (
-              <span className="font-serif text-[11px] font-bold italic tracking-tight text-white">
-                Leica
-              </span>
-            )}
-          </div>
-
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h1 className="truncate text-base leading-none font-extrabold tracking-tight text-white">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-center gap-1.5">
+            <h1 className="truncate text-[17px] leading-tight font-extrabold tracking-tight text-white">
               Rilievo Disto
             </h1>
-            <p className="truncate text-[11px] leading-tight text-[#D6D3D1]">
-              OCR display, dettatura vocale e mirino collimato
-            </p>
+            {!isOnline && (
+              <span
+                title="Modalità offline"
+                className="inline-flex items-center gap-0.5 rounded-full bg-[#D97706]/25 px-1.5 py-0.5 text-[10px] font-bold text-[#FBBF24]"
+              >
+                <WifiOff className="h-2.5 w-2.5" />
+                <span>Offline</span>
+              </span>
+            )}
+            {isOnline && isSyncing && (
+              <RefreshCw
+                aria-label="Sincronizzazione in corso"
+                className="h-3 w-3 shrink-0 animate-spin text-[#FB923C]"
+              />
+            )}
           </div>
+          <p className="truncate text-[11px] leading-tight text-[#D6D3D1]">
+            {subtitleText}
+          </p>
+        </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {user ? (
-              <div ref={menuContainerRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setMenuOpen((prev) => !prev)}
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                  title={user.email ? `Account Google: ${user.email}` : 'Account Google'}
-                  className="flex h-8 items-center gap-1.5 rounded-xl border border-white/25 bg-[#1C1E22] pr-2 pl-1 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#32353B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
-                >
-                  <div className="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#EA580C] text-white">
-                    {user.photoURL && !avatarFailed ? (
-                      <img
-                        src={user.photoURL}
-                        alt={userLabel}
-                        referrerPolicy="no-referrer"
-                        onError={() => setAvatarFailed(true)}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <UserIcon className="h-3.5 w-3.5" />
-                    )}
-                    <span
-                      aria-hidden="true"
-                      className="absolute right-0 bottom-0 h-2 w-2 rounded-full bg-[#22C55E] ring-1 ring-[#1E1B18]"
-                    />
-                  </div>
-                  <span className="hidden max-w-[110px] truncate sm:inline">
-                    {userLabel}
-                  </span>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#D6D3D1]" />
-                </button>
-
-                {menuOpen && (
-                  <div
-                    role="menu"
-                    className="absolute top-11 right-0 z-40 w-64 rounded-2xl border border-[#A8A29E]/50 bg-[#FAF9F6] p-2 text-[#1C1917] shadow-xl lg:top-12 dark:border-[#57534E] dark:bg-[#292420] dark:text-[#F5F5F4]"
-                  >
-                    <div className="flex items-center gap-2.5 rounded-xl bg-[#F1EFEA] px-3 py-2.5 dark:bg-[#1E1B18]">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#EA580C] text-white">
-                        {user.photoURL && !avatarFailed ? (
-                          <img
-                            src={user.photoURL}
-                            alt={userLabel}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <UserIcon className="h-5 w-5" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-bold">
-                          {user.displayName || userLabel}
-                        </p>
-                        {user.email && (
-                          <p className="truncate text-[11px] text-[#57534E] dark:text-[#A8A29E]">
-                            {user.email}
-                          </p>
-                        )}
-                        <div className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-[#1D6F42] dark:text-[#4ADE80]">
-                          <CheckCircle2 className="h-3 w-3 shrink-0" />
-                          <span>Google Cloud attivo</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-1.5 space-y-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onOpenSettings();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors hover:bg-[#ECEAE6] dark:hover:bg-[#332D28]"
-                      >
-                        <Settings className="h-4 w-4 text-[#57534E] dark:text-[#A8A29E]" />
-                        <span>Impostazioni e versione</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={isAuthBusy}
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onSignIn();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors hover:bg-[#ECEAE6] disabled:opacity-50 dark:hover:bg-[#332D28]"
-                      >
-                        <RefreshCw className="h-4 w-4 text-[#57534E] dark:text-[#A8A29E]" />
-                        <span>Cambia account Google</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onSignOut();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/10 dark:text-[#F87171]"
-                      >
-                        <LogOut className="h-4 w-4" />
-                        <span>Disconnetti</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {user ? (
+            <div ref={menuContainerRef} className="relative">
               <button
                 type="button"
-                onClick={onSignIn}
-                disabled={isAuthBusy}
-                title="Accedi con account Google"
-                aria-label="Accedi con Google"
-                className="flex h-8 items-center gap-1.5 rounded-xl border border-white/25 bg-[#1C1E22] px-2 text-[11px] font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#32353B] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                title={user.email ? `Account Google: ${user.email}` : 'Account Google'}
+                className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-[#26282C] pr-2 pl-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-95 hover:bg-[#32353B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
               >
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/15">
-                  {isAuthBusy ? (
-                    <RefreshCw className="h-3 w-3 animate-spin" />
+                <div className="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#EA580C] text-white">
+                  {user.photoURL && !avatarFailed ? (
+                    <img
+                      src={user.photoURL}
+                      alt={userLabel}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="h-full w-full object-cover"
+                    />
                   ) : (
-                    <UserIcon className="h-3 w-3" />
+                    <UserIcon className="h-3.5 w-3.5" />
                   )}
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0 bottom-0 h-2 w-2 rounded-full bg-[#22C55E] ring-1 ring-[#1C1E22]"
+                  />
+                </div>
+                <span className="hidden max-w-[100px] truncate sm:inline">
+                  {userLabel}
                 </span>
-                <span>{isAuthBusy ? 'Accesso...' : 'Accedi'}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#D6D3D1]" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Impostazioni account e versione app"
-              title="Impostazioni e versione app"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#26282C] text-white transition-colors hover:bg-[#32353B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute top-12 right-0 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[#A8A29E]/50 bg-[#FAF9F6] p-2 text-[#1C1917] shadow-2xl dark:border-[#57534E] dark:bg-[#292420] dark:text-[#F5F5F4]"
+                >
+                  <div className="flex items-center gap-2.5 rounded-xl bg-[#F1EFEA] px-3 py-2.5 dark:bg-[#1E1B18]">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#EA580C] text-white">
+                      {user.photoURL && !avatarFailed ? (
+                        <img
+                          src={user.photoURL}
+                          alt={userLabel}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <UserIcon className="h-5 w-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold">
+                        {user.displayName || userLabel}
+                      </p>
+                      {user.email && (
+                        <p className="truncate text-[11px] text-[#57534E] dark:text-[#A8A29E]">
+                          {user.email}
+                        </p>
+                      )}
+                      <div className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-[#1D6F42] dark:text-[#4ADE80]">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        <span>Google Cloud attivo</span>
+                      </div>
+                    </div>
+                  </div>
 
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label={isDarkTheme ? 'Attiva tema chiaro' : 'Attiva tema scuro'}
-              title={isDarkTheme ? 'Tema chiaro' : 'Tema scuro'}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#26282C] text-white transition-colors hover:bg-[#32353B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
-            >
-              {isDarkTheme ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
+                  <div className="mt-1.5 space-y-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-colors hover:bg-[#ECEAE6] dark:hover:bg-[#332D28]"
+                    >
+                      <Settings className="h-4 w-4 text-[#57534E] dark:text-[#A8A29E]" />
+                      <span>Impostazioni e versione</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isAuthBusy}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onSignIn();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-colors hover:bg-[#ECEAE6] disabled:opacity-50 dark:hover:bg-[#332D28]"
+                    >
+                      <RefreshCw className="h-4 w-4 text-[#57534E] dark:text-[#A8A29E]" />
+                      <span>Cambia account Google</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/10 dark:text-[#F87171]"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Disconnetti</span>
+                    </button>
+                  </div>
+                </div>
               )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={isAuthBusy}
+              title="Accedi con account Google"
+              aria-label="Accedi con Google"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-white/20 bg-[#26282C] px-2.5 text-[11px] font-semibold text-white whitespace-nowrap transition-transform active:scale-95 hover:bg-[#32353B] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
+            >
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/15">
+                {isAuthBusy ? (
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                ) : (
+                  <UserIcon className="h-3 w-3" />
+                )}
+              </span>
+              <span>{isAuthBusy ? 'Accesso...' : 'Accedi'}</span>
             </button>
-          </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Impostazioni account e versione app"
+            title="Impostazioni e versione app"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/90 transition-transform active:scale-95 active:bg-white/15 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
+          >
+            <Settings className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={isDarkTheme ? 'Attiva tema chiaro' : 'Attiva tema scuro'}
+            title={isDarkTheme ? 'Tema chiaro' : 'Tema scuro'}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/90 transition-transform active:scale-95 active:bg-white/15 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB923C]"
+          >
+            {isDarkTheme ? (
+              <Sun className="h-5 w-5" />
+            ) : (
+              <Moon className="h-5 w-5" />
+            )}
+          </button>
         </div>
       </div>
 
+      {/* Thin Leica dual accent bar (gold hairline + signature Leica red edge) */}
+      <div aria-hidden="true" className="w-full">
+        <div className="h-[1.5px] w-full bg-[#FACC15]/85" />
+        <div className="h-[2.5px] w-full bg-[#E30613]" />
+      </div>
+    </header>
+  );
+}
+
+interface SurveyHeaderProps {
+  projectTitle: string;
+  projectStatus: ProjectStatus;
+  surveyMode: SurveyMode;
+  savedProjectsCount: number;
+  surveyDateTime: string;
+  startCoordinates: string;
+  isLocating: boolean;
+  distoModel: DistoModel;
+  photoSource: PhotoSource;
+  plan1ImgPath: string | null;
+  plan2ImgPath: string | null;
+  user: HeaderUserProfile | null;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
+  isSyncing?: boolean;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
+  onSyncNow?: () => void;
+  onProjectTitleChanged: (title: string) => void;
+  onSurveyModeChanged: (mode: SurveyMode) => void;
+  onSurveyDateTimeChanged: (dateTime: string) => void;
+  onRefreshSurveyDateTime: () => void;
+  onStartCoordinatesChanged: (coords: string) => void;
+  onCaptureCoordinates: () => void;
+  onDistoModelChanged: (model: DistoModel) => void;
+  onPhotoSourceChanged: (source: PhotoSource) => void;
+  onCapturePlan: (planNumber: 1 | 2) => void;
+  onRemovePlan: (planNumber: 1 | 2) => void;
+  onPreviewPhoto: (path: string, title: string) => void;
+  onUnlockProject: () => void;
+  onOpenProjectsManager: () => void;
+}
+
+export function SurveyHeader({
+  projectTitle,
+  projectStatus,
+  surveyMode,
+  savedProjectsCount,
+  surveyDateTime,
+  startCoordinates,
+  isLocating,
+  distoModel,
+  photoSource,
+  plan1ImgPath,
+  plan2ImgPath,
+  user,
+  isOnline = true,
+  pendingSyncCount = 0,
+  isSyncing = false,
+  canInstallPwa = false,
+  onInstallPwa,
+  onSyncNow,
+  onProjectTitleChanged,
+  onSurveyModeChanged,
+  onSurveyDateTimeChanged,
+  onRefreshSurveyDateTime,
+  onStartCoordinatesChanged,
+  onCaptureCoordinates,
+  onDistoModelChanged,
+  onPhotoSourceChanged,
+  onCapturePlan,
+  onRemovePlan,
+  onPreviewPhoto,
+  onUnlockProject,
+  onOpenProjectsManager,
+}: SurveyHeaderProps) {
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const isClosed = projectStatus === 'CLOSED';
+  const loadedPlansCount = (plan1ImgPath ? 1 : 0) + (plan2ImgPath ? 1 : 0);
+
+  return (
+    <section className="rounded-[16px] border border-[#A8A29E]/45 bg-[#FAF9F6] shadow-xs dark:border-[#57534E]/60 dark:bg-[#1E1B18]">
       {/* Collapsible cantiere / mode / instrument strip */}
-      <div className="flex items-center justify-between gap-1.5 px-3 py-1.5">
+      <div className="flex items-center justify-between gap-1.5 px-3 py-2">
         <button
           type="button"
           onClick={() => setMobileDetailsOpen((prev) => !prev)}

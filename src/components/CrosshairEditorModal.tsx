@@ -100,7 +100,7 @@ export function CrosshairEditorModal({
       className="fixed inset-0 z-50 flex flex-col bg-black text-white"
     >
       {/* Top Bar */}
-      <div className="flex items-center gap-2 px-3 py-2.5">
+      <div className="flex items-center gap-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
         <button
           type="button"
           onClick={onCancel}
@@ -156,7 +156,7 @@ export function CrosshairEditorModal({
       </div>
 
       {/* Bottom Controls Sheet */}
-      <div className="rounded-t-[20px] bg-[#1C1917] px-4 py-4">
+      <div className="rounded-t-[20px] bg-[#1C1917] px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
         <div className="mx-auto max-w-2xl space-y-2.5">
           <SliderRow
             label="Posizione X"

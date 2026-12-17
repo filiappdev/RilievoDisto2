@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'models/survey_models.dart';
 import 'services/export_service.dart';
 import 'services/internal_geometry.dart';
@@ -11,6 +12,13 @@ import 'widgets/survey_header.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Color(0xFF1C1E22),
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+    ),
+  );
   runApp(const RilievoDistoApp());
 }
 
@@ -140,7 +148,23 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
 
                 return Scaffold(
                   backgroundColor: bgColor,
+                  appBar: SurveyAppBar(
+                    activeProject: project,
+                    projects: _projects,
+                    isDarkTheme: _isDarkTheme,
+                    onToggleTheme: () {
+                      setState(() => _isDarkTheme = !_isDarkTheme);
+                      _storage.saveTheme(_isDarkTheme);
+                    },
+                    onSelectProject: (id) {
+                      setState(() => _activeProjectId = id);
+                      _storage.saveActiveProjectId(id);
+                    },
+                    onCreateProject: _createProject,
+                    onDeleteProject: _deleteProject,
+                  ),
                   body: SafeArea(
+                    top: false,
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 600),
