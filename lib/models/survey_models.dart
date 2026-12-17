@@ -1,0 +1,1202 @@
+import 'dart:convert';
+
+enum DistoModel {
+  classic,
+  d5;
+
+  String get label => this == DistoModel.d5 ? 'DISTO D5' : 'DISTO Classic';
+  String get shortLabel => this == DistoModel.d5 ? 'D5' : 'Classic';
+}
+
+enum PhotoSource { camera, gallery }
+
+enum ProjectStatus { active, closed }
+
+enum SyncStatus { localOnly, pending, synced, error }
+
+enum SurveyMode { puntuale, internoPlanimetrico }
+
+enum WallSegmentKind { muro, apertura }
+
+enum OpeningType {
+  finestra,
+  porta,
+  portafinestra;
+
+  String get label {
+    switch (this) {
+      case OpeningType.porta:
+        return 'Porta';
+      case OpeningType.portafinestra:
+        return 'Portafinestra';
+      case OpeningType.finestra:
+        return 'Finestra';
+    }
+  }
+}
+
+enum OpeningKind { porta, finestra }
+
+enum OpeningHingeSide { left, right }
+
+enum OpeningSwingSide { inward, outward }
+
+enum ExportFormat { xlsx, csv, json, python, zip, dxf }
+
+class CrosshairParams {
+  final double xPct;
+  final double yPct;
+  final double scale;
+  final double angleDeg;
+
+  const CrosshairParams({
+    required this.xPct,
+    required this.yPct,
+    required this.scale,
+    required this.angleDeg,
+  });
+
+  static const CrosshairParams defaults = defaultCrosshairParams;
+
+  CrosshairParams copyWith({
+    double? xPct,
+    double? yPct,
+    double? scale,
+    double? angleDeg,
+  }) {
+    return CrosshairParams(
+      xPct: xPct ?? this.xPct,
+      yPct: yPct ?? this.yPct,
+      scale: scale ?? this.scale,
+      angleDeg: angleDeg ?? this.angleDeg,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'xPct': xPct,
+        'yPct': yPct,
+        'scale': scale,
+        'angleDeg': angleDeg,
+      };
+
+  factory CrosshairParams.fromJson(Map<String, dynamic> json) {
+    return CrosshairParams(
+      xPct: (json['xPct'] as num?)?.toDouble() ?? 50.0,
+      yPct: (json['yPct'] as num?)?.toDouble() ?? 50.0,
+      scale: (json['scale'] as num?)?.toDouble() ?? 1.2,
+      angleDeg: (json['angleDeg'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+const CrosshairParams defaultCrosshairParams = CrosshairParams(
+  xPct: 50.0,
+  yPct: 50.0,
+  scale: 1.2,
+  angleDeg: 0.0,
+);
+
+const CrosshairParams defaultPlanCrosshairParams = CrosshairParams(
+  xPct: 50.0,
+  yPct: 50.0,
+  scale: 0.75,
+  angleDeg: 0.0,
+);
+
+String formatLocalDateTimeInput([DateTime? date]) {
+  final d = date ?? DateTime.now();
+  String pad(int n) => n.toString().padLeft(2, '0');
+  return '${d.year}-${pad(d.month)}-${pad(d.day)}T${pad(d.hour)}:${pad(d.minute)}';
+}
+
+String sanitizeDistoMeasureInput(String raw) {
+  final replaced = raw.replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.]'), '');
+  final dotIdx = replaced.indexOf('.');
+  if (dotIdx == -1) return replaced;
+  return replaced.substring(0, dotIdx + 1) +
+      replaced.substring(dotIdx + 1).replaceAll('.', '');
+}
+
+String? extractNumericMeasureFromText(String raw) {
+  final m = RegExp(r'\d+[.,]\d{1,3}').firstMatch(raw);
+  if (m == null) return null;
+  final clean = m.group(0)!.replaceAll(',', '.');
+  final val = double.tryParse(clean);
+  if (val == null || val <= 0 || val > 500) return null;
+  return clean;
+}
+
+class WallOpening {
+  final String id;
+  final OpeningKind kind;
+  final String label;
+  final double offsetM;
+  final String widthM;
+  final String heightM;
+  final String sillHeightM;
+  final OpeningHingeSide hingeSide;
+  final OpeningSwingSide swingSide;
+
+  const WallOpening({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.offsetM,
+    required this.widthM,
+    required this.heightM,
+    required this.sillHeightM,
+    this.hingeSide = OpeningHingeSide.left,
+    this.swingSide = OpeningSwingSide.inward,
+  });
+
+  WallOpening copyWith({
+    String? id,
+    OpeningKind? kind,
+    String? label,
+    double? offsetM,
+    String? widthM,
+    String? heightM,
+    String? sillHeightM,
+    OpeningHingeSide? hingeSide,
+    OpeningSwingSide? swingSide,
+  }) {
+    return WallOpening(
+      id: id ?? this.id,
+      kind: kind ?? this.kind,
+      label: label ?? this.label,
+      offsetM: offsetM ?? this.offsetM,
+      widthM: widthM ?? this.widthM,
+      heightM: heightM ?? this.heightM,
+      sillHeightM: sillHeightM ?? this.sillHeightM,
+      hingeSide: hingeSide ?? this.hingeSide,
+      swingSide: swingSide ?? this.swingSide,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'kind': kind == OpeningKind.porta ? 'PORTA' : 'FINESTRA',
+        'label': label,
+        'offsetM': offsetM,
+        'widthM': widthM,
+        'heightM': heightM,
+        'sillHeightM': sillHeightM,
+        'hingeSide': hingeSide == OpeningHingeSide.right ? 'RIGHT' : 'LEFT',
+        'swingSide': swingSide == OpeningSwingSide.outward ? 'OUTWARD' : 'INWARD',
+      };
+
+  factory WallOpening.fromJson(Map<String, dynamic> json) {
+    return WallOpening(
+      id: json['id'] as String? ?? 'op_${DateTime.now().millisecondsSinceEpoch}',
+      kind: (json['kind'] as String?) == 'PORTA'
+          ? OpeningKind.porta
+          : OpeningKind.finestra,
+      label: json['label'] as String? ?? 'F1',
+      offsetM: (json['offsetM'] as num?)?.toDouble() ?? 0.5,
+      widthM: json['widthM'] as String? ?? '1.20',
+      heightM: json['heightM'] as String? ?? '1.40',
+      sillHeightM: json['sillHeightM'] as String? ?? '1.00',
+      hingeSide: (json['hingeSide'] as String?) == 'RIGHT'
+          ? OpeningHingeSide.right
+          : OpeningHingeSide.left,
+      swingSide: (json['swingSide'] as String?) == 'OUTWARD'
+          ? OpeningSwingSide.outward
+          : OpeningSwingSide.inward,
+    );
+  }
+}
+
+class WallSegment {
+  final String id;
+  final WallSegmentKind kind;
+  final OpeningType? openingType;
+  final String label;
+  final String lengthM;
+  final String? screenImgPath;
+  final String openingHeightM;
+  final String sillHeightM;
+  final String? openingPhotoPath;
+  final String notes;
+  final int? timestampMillis;
+
+  const WallSegment({
+    required this.id,
+    required this.kind,
+    this.openingType,
+    required this.label,
+    required this.lengthM,
+    this.screenImgPath,
+    this.openingHeightM = '',
+    this.sillHeightM = '',
+    this.openingPhotoPath,
+    this.notes = '',
+    this.timestampMillis,
+  });
+
+  WallSegment copyWith({
+    String? id,
+    WallSegmentKind? kind,
+    OpeningType? openingType,
+    String? label,
+    String? lengthM,
+    String? screenImgPath,
+    bool clearScreenImgPath = false,
+    String? openingHeightM,
+    String? sillHeightM,
+    String? openingPhotoPath,
+    bool clearOpeningPhotoPath = false,
+    String? notes,
+    int? timestampMillis,
+  }) {
+    return WallSegment(
+      id: id ?? this.id,
+      kind: kind ?? this.kind,
+      openingType: openingType ?? this.openingType,
+      label: label ?? this.label,
+      lengthM: lengthM ?? this.lengthM,
+      screenImgPath: clearScreenImgPath ? null : (screenImgPath ?? this.screenImgPath),
+      openingHeightM: openingHeightM ?? this.openingHeightM,
+      sillHeightM: sillHeightM ?? this.sillHeightM,
+      openingPhotoPath:
+          clearOpeningPhotoPath ? null : (openingPhotoPath ?? this.openingPhotoPath),
+      notes: notes ?? this.notes,
+      timestampMillis: timestampMillis ?? this.timestampMillis,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'kind': kind == WallSegmentKind.apertura ? 'APERTURA' : 'MURO',
+        'openingType': openingType == OpeningType.porta
+            ? 'PORTA'
+            : openingType == OpeningType.portafinestra
+                ? 'PORTAFINESTRA'
+                : openingType == OpeningType.finestra
+                    ? 'FINESTRA'
+                    : null,
+        'label': label,
+        'lengthM': lengthM,
+        'screenImgPath': screenImgPath,
+        'openingHeightM': openingHeightM,
+        'sillHeightM': sillHeightM,
+        'openingPhotoPath': openingPhotoPath,
+        'notes': notes,
+        'timestampMillis': timestampMillis,
+      };
+
+  factory WallSegment.fromJson(Map<String, dynamic> json) {
+    final opStr = json['openingType'] as String?;
+    final opType = opStr == 'PORTA'
+        ? OpeningType.porta
+        : opStr == 'PORTAFINESTRA'
+            ? OpeningType.portafinestra
+            : opStr == 'FINESTRA'
+                ? OpeningType.finestra
+                : null;
+    return WallSegment(
+      id: json['id'] as String? ?? 'seg_${DateTime.now().millisecondsSinceEpoch}',
+      kind: (json['kind'] as String?) == 'APERTURA'
+          ? WallSegmentKind.apertura
+          : WallSegmentKind.muro,
+      openingType: opType,
+      label: json['label'] as String? ?? 'M1',
+      lengthM: json['lengthM'] as String? ?? '',
+      screenImgPath: json['screenImgPath'] as String?,
+      openingHeightM: json['openingHeightM'] as String? ?? '',
+      sillHeightM: json['sillHeightM'] as String? ?? '',
+      openingPhotoPath: json['openingPhotoPath'] as String?,
+      notes: json['notes'] as String? ?? '',
+      timestampMillis: (json['timestampMillis'] as num?)?.toInt(),
+    );
+  }
+}
+
+class InternalWall {
+  final String id;
+  final String code;
+  final String label;
+  final String totalLengthM;
+  final String? totalScreenImgPath;
+  final int toleranceMm;
+  final String thicknessM;
+  final List<WallOpening> openings;
+  final List<WallSegment> segments;
+  final String notes;
+
+  const InternalWall({
+    required this.id,
+    required this.code,
+    required this.label,
+    required this.totalLengthM,
+    this.totalScreenImgPath,
+    this.toleranceMm = 10,
+    this.thicknessM = '0.30',
+    this.openings = const [],
+    this.segments = const [],
+    this.notes = '',
+  });
+
+  InternalWall copyWith({
+    String? id,
+    String? code,
+    String? label,
+    String? totalLengthM,
+    String? totalScreenImgPath,
+    bool clearTotalScreenImgPath = false,
+    int? toleranceMm,
+    String? thicknessM,
+    List<WallOpening>? openings,
+    List<WallSegment>? segments,
+    String? notes,
+  }) {
+    return InternalWall(
+      id: id ?? this.id,
+      code: code ?? this.code,
+      label: label ?? this.label,
+      totalLengthM: totalLengthM ?? this.totalLengthM,
+      totalScreenImgPath: clearTotalScreenImgPath
+          ? null
+          : (totalScreenImgPath ?? this.totalScreenImgPath),
+      toleranceMm: toleranceMm ?? this.toleranceMm,
+      thicknessM: thicknessM ?? this.thicknessM,
+      openings: openings ?? this.openings,
+      segments: segments ?? this.segments,
+      notes: notes ?? this.notes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'code': code,
+        'label': label,
+        'totalLengthM': totalLengthM,
+        'totalScreenImgPath': totalScreenImgPath,
+        'toleranceMm': toleranceMm,
+        'thicknessM': thicknessM,
+        'openings': openings.map((o) => o.toJson()).toList(),
+        'segments': segments.map((s) => s.toJson()).toList(),
+        'notes': notes,
+      };
+
+  factory InternalWall.fromJson(Map<String, dynamic> json) {
+    return InternalWall(
+      id: json['id'] as String? ?? 'wall_${DateTime.now().millisecondsSinceEpoch}',
+      code: json['code'] as String? ?? 'L1',
+      label: json['label'] as String? ?? 'Parete L1',
+      totalLengthM: json['totalLengthM'] as String? ?? '',
+      totalScreenImgPath: json['totalScreenImgPath'] as String?,
+      toleranceMm: (json['toleranceMm'] as num?)?.toInt() ?? 10,
+      thicknessM: json['thicknessM'] as String? ?? '0.30',
+      openings: (json['openings'] as List<dynamic>? ?? [])
+          .map((e) => WallOpening.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      segments: (json['segments'] as List<dynamic>? ?? [])
+          .map((e) => WallSegment.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      notes: json['notes'] as String? ?? '',
+    );
+  }
+}
+
+class RoomDiagonal {
+  final String id;
+  final String code;
+  final int fromVertexIndex;
+  final int toVertexIndex;
+  final String lengthM;
+  final String? screenImgPath;
+  final String notes;
+  final int? timestampMillis;
+
+  const RoomDiagonal({
+    required this.id,
+    required this.code,
+    required this.fromVertexIndex,
+    required this.toVertexIndex,
+    required this.lengthM,
+    this.screenImgPath,
+    this.notes = '',
+    this.timestampMillis,
+  });
+
+  RoomDiagonal copyWith({
+    String? id,
+    String? code,
+    int? fromVertexIndex,
+    int? toVertexIndex,
+    String? lengthM,
+    String? screenImgPath,
+    bool clearScreenImgPath = false,
+    String? notes,
+    int? timestampMillis,
+  }) {
+    return RoomDiagonal(
+      id: id ?? this.id,
+      code: code ?? this.code,
+      fromVertexIndex: fromVertexIndex ?? this.fromVertexIndex,
+      toVertexIndex: toVertexIndex ?? this.toVertexIndex,
+      lengthM: lengthM ?? this.lengthM,
+      screenImgPath: clearScreenImgPath
+          ? null
+          : (screenImgPath ?? this.screenImgPath),
+      notes: notes ?? this.notes,
+      timestampMillis: timestampMillis ?? this.timestampMillis,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'code': code,
+        'fromVertexIndex': fromVertexIndex,
+        'toVertexIndex': toVertexIndex,
+        'lengthM': lengthM,
+        'screenImgPath': screenImgPath,
+        'notes': notes,
+        'timestampMillis': timestampMillis,
+      };
+
+  factory RoomDiagonal.fromJson(Map<String, dynamic> json) {
+    return RoomDiagonal(
+      id: json['id'] as String? ?? 'diag_${DateTime.now().millisecondsSinceEpoch}',
+      code: json['code'] as String? ?? 'D1',
+      fromVertexIndex: (json['fromVertexIndex'] as num?)?.toInt() ?? 0,
+      toVertexIndex: (json['toVertexIndex'] as num?)?.toInt() ?? 2,
+      lengthM: json['lengthM'] as String? ?? '',
+      screenImgPath: json['screenImgPath'] as String?,
+      notes: json['notes'] as String? ?? '',
+      timestampMillis: (json['timestampMillis'] as num?)?.toInt(),
+    );
+  }
+}
+
+class RoomSketchVertex {
+  final String id;
+  final String label;
+  final double xPct;
+  final double yPct;
+
+  const RoomSketchVertex({
+    required this.id,
+    required this.label,
+    required this.xPct,
+    required this.yPct,
+  });
+
+  RoomSketchVertex copyWith({
+    String? id,
+    String? label,
+    double? xPct,
+    double? yPct,
+  }) {
+    return RoomSketchVertex(
+      id: id ?? this.id,
+      label: label ?? this.label,
+      xPct: xPct ?? this.xPct,
+      yPct: yPct ?? this.yPct,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'xPct': xPct,
+        'yPct': yPct,
+      };
+
+  factory RoomSketchVertex.fromJson(Map<String, dynamic> json) {
+    return RoomSketchVertex(
+      id: json['id'] as String? ?? 'vx_${DateTime.now().millisecondsSinceEpoch}',
+      label: json['label'] as String? ?? 'A',
+      xPct: (json['xPct'] as num?)?.toDouble() ?? 50.0,
+      yPct: (json['yPct'] as num?)?.toDouble() ?? 50.0,
+    );
+  }
+}
+
+class RoomPlanPlacement {
+  final double xM;
+  final double yM;
+  final double rotationDeg;
+  final bool isPlaced;
+
+  const RoomPlanPlacement({
+    required this.xM,
+    required this.yM,
+    required this.rotationDeg,
+    required this.isPlaced,
+  });
+
+  RoomPlanPlacement copyWith({
+    double? xM,
+    double? yM,
+    double? rotationDeg,
+    bool? isPlaced,
+  }) {
+    return RoomPlanPlacement(
+      xM: xM ?? this.xM,
+      yM: yM ?? this.yM,
+      rotationDeg: rotationDeg ?? this.rotationDeg,
+      isPlaced: isPlaced ?? this.isPlaced,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'xM': xM,
+        'yM': yM,
+        'rotationDeg': rotationDeg,
+        'isPlaced': isPlaced,
+      };
+
+  factory RoomPlanPlacement.fromJson(Map<String, dynamic> json) {
+    return RoomPlanPlacement(
+      xM: (json['xM'] as num?)?.toDouble() ?? 0.0,
+      yM: (json['yM'] as num?)?.toDouble() ?? 0.0,
+      rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0.0,
+      isPlaced: json['isPlaced'] as bool? ?? false,
+    );
+  }
+}
+
+class RoomPassage {
+  final String id;
+  final String floorId;
+  final String fromRoomId;
+  final String toRoomId;
+  final String openingLabel;
+  final String wallThicknessM;
+  final String notes;
+  final int timestampMillis;
+
+  const RoomPassage({
+    required this.id,
+    required this.floorId,
+    required this.fromRoomId,
+    required this.toRoomId,
+    required this.openingLabel,
+    required this.wallThicknessM,
+    this.notes = '',
+    required this.timestampMillis,
+  });
+
+  RoomPassage copyWith({
+    String? id,
+    String? floorId,
+    String? fromRoomId,
+    String? toRoomId,
+    String? openingLabel,
+    String? wallThicknessM,
+    String? notes,
+    int? timestampMillis,
+  }) {
+    return RoomPassage(
+      id: id ?? this.id,
+      floorId: floorId ?? this.floorId,
+      fromRoomId: fromRoomId ?? this.fromRoomId,
+      toRoomId: toRoomId ?? this.toRoomId,
+      openingLabel: openingLabel ?? this.openingLabel,
+      wallThicknessM: wallThicknessM ?? this.wallThicknessM,
+      notes: notes ?? this.notes,
+      timestampMillis: timestampMillis ?? this.timestampMillis,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'floorId': floorId,
+        'fromRoomId': fromRoomId,
+        'toRoomId': toRoomId,
+        'openingLabel': openingLabel,
+        'wallThicknessM': wallThicknessM,
+        'notes': notes,
+        'timestampMillis': timestampMillis,
+      };
+
+  factory RoomPassage.fromJson(Map<String, dynamic> json) {
+    return RoomPassage(
+      id: json['id'] as String? ?? 'psg_${DateTime.now().millisecondsSinceEpoch}',
+      floorId: json['floorId'] as String? ?? 'floor_0',
+      fromRoomId: json['fromRoomId'] as String? ?? '',
+      toRoomId: json['toRoomId'] as String? ?? '',
+      openingLabel: json['openingLabel'] as String? ?? 'Porta',
+      wallThicknessM: json['wallThicknessM'] as String? ?? '',
+      notes: json['notes'] as String? ?? '',
+      timestampMillis: (json['timestampMillis'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
+
+class InternalRoom {
+  final String id;
+  final String floorId;
+  final String name;
+  final String ceilingHeightM;
+  final int toleranceMm;
+  final List<InternalWall> walls;
+  final List<RoomDiagonal> diagonals;
+  final List<RoomSketchVertex> sketchVertices;
+  final String sketchMode; // 'DRAW' | 'PHOTO'
+  final String? sketchPhotoPath;
+  final double photoZoom;
+  final double photoPanX;
+  final double photoPanY;
+  final String lastWindowWidthM;
+  final String lastWindowHeightM;
+  final String lastWindowSillHeightM;
+  final String lastDoorWidthM;
+  final String lastDoorHeightM;
+  final bool isStairwell;
+  final RoomPlanPlacement? planPlacement;
+  final String notes;
+  final int updatedAtMillis;
+
+  const InternalRoom({
+    required this.id,
+    required this.floorId,
+    required this.name,
+    this.ceilingHeightM = '',
+    this.toleranceMm = 10,
+    required this.walls,
+    required this.diagonals,
+    required this.sketchVertices,
+    this.sketchMode = 'DRAW',
+    this.sketchPhotoPath,
+    this.photoZoom = 1.0,
+    this.photoPanX = 0.0,
+    this.photoPanY = 0.0,
+    this.lastWindowWidthM = '1.20',
+    this.lastWindowHeightM = '1.40',
+    this.lastWindowSillHeightM = '1.00',
+    this.lastDoorWidthM = '0.80',
+    this.lastDoorHeightM = '2.10',
+    this.isStairwell = false,
+    this.planPlacement,
+    this.notes = '',
+    required this.updatedAtMillis,
+  });
+
+  InternalRoom copyWith({
+    String? id,
+    String? floorId,
+    String? name,
+    String? ceilingHeightM,
+    int? toleranceMm,
+    List<InternalWall>? walls,
+    List<RoomDiagonal>? diagonals,
+    List<RoomSketchVertex>? sketchVertices,
+    String? sketchMode,
+    String? sketchPhotoPath,
+    bool clearSketchPhotoPath = false,
+    double? photoZoom,
+    double? photoPanX,
+    double? photoPanY,
+    String? lastWindowWidthM,
+    String? lastWindowHeightM,
+    String? lastWindowSillHeightM,
+    String? lastDoorWidthM,
+    String? lastDoorHeightM,
+    bool? isStairwell,
+    RoomPlanPlacement? planPlacement,
+    bool clearPlanPlacement = false,
+    String? notes,
+    int? updatedAtMillis,
+  }) {
+    return InternalRoom(
+      id: id ?? this.id,
+      floorId: floorId ?? this.floorId,
+      name: name ?? this.name,
+      ceilingHeightM: ceilingHeightM ?? this.ceilingHeightM,
+      toleranceMm: toleranceMm ?? this.toleranceMm,
+      walls: walls ?? this.walls,
+      diagonals: diagonals ?? this.diagonals,
+      sketchVertices: sketchVertices ?? this.sketchVertices,
+      sketchMode: sketchMode ?? this.sketchMode,
+      sketchPhotoPath:
+          clearSketchPhotoPath ? null : (sketchPhotoPath ?? this.sketchPhotoPath),
+      photoZoom: photoZoom ?? this.photoZoom,
+      photoPanX: photoPanX ?? this.photoPanX,
+      photoPanY: photoPanY ?? this.photoPanY,
+      lastWindowWidthM: lastWindowWidthM ?? this.lastWindowWidthM,
+      lastWindowHeightM: lastWindowHeightM ?? this.lastWindowHeightM,
+      lastWindowSillHeightM:
+          lastWindowSillHeightM ?? this.lastWindowSillHeightM,
+      lastDoorWidthM: lastDoorWidthM ?? this.lastDoorWidthM,
+      lastDoorHeightM: lastDoorHeightM ?? this.lastDoorHeightM,
+      isStairwell: isStairwell ?? this.isStairwell,
+      planPlacement:
+          clearPlanPlacement ? null : (planPlacement ?? this.planPlacement),
+      notes: notes ?? this.notes,
+      updatedAtMillis: updatedAtMillis ?? this.updatedAtMillis,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'floorId': floorId,
+        'name': name,
+        'ceilingHeightM': ceilingHeightM,
+        'toleranceMm': toleranceMm,
+        'walls': walls.map((w) => w.toJson()).toList(),
+        'diagonals': diagonals.map((d) => d.toJson()).toList(),
+        'sketchVertices': sketchVertices.map((v) => v.toJson()).toList(),
+        'sketchMode': sketchMode,
+        'sketchPhotoPath': sketchPhotoPath,
+        'photoZoom': photoZoom,
+        'photoPanX': photoPanX,
+        'photoPanY': photoPanY,
+        'lastWindowWidthM': lastWindowWidthM,
+        'lastWindowHeightM': lastWindowHeightM,
+        'lastWindowSillHeightM': lastWindowSillHeightM,
+        'lastDoorWidthM': lastDoorWidthM,
+        'lastDoorHeightM': lastDoorHeightM,
+        'isStairwell': isStairwell,
+        'planPlacement': planPlacement?.toJson(),
+        'notes': notes,
+        'updatedAtMillis': updatedAtMillis,
+      };
+
+  factory InternalRoom.fromJson(Map<String, dynamic> json) {
+    return InternalRoom(
+      id: json['id'] as String? ?? 'room_${DateTime.now().millisecondsSinceEpoch}',
+      floorId: json['floorId'] as String? ?? 'floor_0',
+      name: json['name'] as String? ?? 'Vano 1',
+      ceilingHeightM: json['ceilingHeightM'] as String? ?? '',
+      toleranceMm: (json['toleranceMm'] as num?)?.toInt() ?? 10,
+      walls: (json['walls'] as List<dynamic>? ?? [])
+          .map((e) => InternalWall.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      diagonals: (json['diagonals'] as List<dynamic>? ?? [])
+          .map((e) => RoomDiagonal.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      sketchVertices: (json['sketchVertices'] as List<dynamic>? ?? [])
+          .map((e) =>
+              RoomSketchVertex.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      sketchMode: json['sketchMode'] as String? ?? 'DRAW',
+      sketchPhotoPath: json['sketchPhotoPath'] as String?,
+      photoZoom: (json['photoZoom'] as num?)?.toDouble() ?? 1.0,
+      photoPanX: (json['photoPanX'] as num?)?.toDouble() ?? 0.0,
+      photoPanY: (json['photoPanY'] as num?)?.toDouble() ?? 0.0,
+      lastWindowWidthM: json['lastWindowWidthM'] as String? ?? '1.20',
+      lastWindowHeightM: json['lastWindowHeightM'] as String? ?? '1.40',
+      lastWindowSillHeightM: json['lastWindowSillHeightM'] as String? ?? '1.00',
+      lastDoorWidthM: json['lastDoorWidthM'] as String? ?? '0.80',
+      lastDoorHeightM: json['lastDoorHeightM'] as String? ?? '2.10',
+      isStairwell: json['isStairwell'] as bool? ?? false,
+      planPlacement: json['planPlacement'] != null
+          ? RoomPlanPlacement.fromJson(
+              Map<String, dynamic>.from(json['planPlacement'] as Map))
+          : null,
+      notes: json['notes'] as String? ?? '',
+      updatedAtMillis: (json['updatedAtMillis'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
+
+class InternalFloor {
+  final String id;
+  final String name;
+  final int orderIndex;
+
+  const InternalFloor({
+    required this.id,
+    required this.name,
+    required this.orderIndex,
+  });
+
+  InternalFloor copyWith({String? id, String? name, int? orderIndex}) {
+    return InternalFloor(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      orderIndex: orderIndex ?? this.orderIndex,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'orderIndex': orderIndex,
+      };
+
+  factory InternalFloor.fromJson(Map<String, dynamic> json) {
+    return InternalFloor(
+      id: json['id'] as String? ?? 'floor_0',
+      name: json['name'] as String? ?? 'Piano Terra',
+      orderIndex: (json['orderIndex'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class InternalSurveyData {
+  final List<InternalFloor> floors;
+  final List<InternalRoom> rooms;
+  final List<RoomPassage> passages;
+  final String? activeFloorId;
+  final String? activeRoomId;
+  final String? activeWallId;
+
+  const InternalSurveyData({
+    required this.floors,
+    required this.rooms,
+    this.passages = const [],
+    this.activeFloorId,
+    this.activeRoomId,
+    this.activeWallId,
+  });
+
+  InternalSurveyData copyWith({
+    List<InternalFloor>? floors,
+    List<InternalRoom>? rooms,
+    List<RoomPassage>? passages,
+    String? activeFloorId,
+    String? activeRoomId,
+    String? activeWallId,
+  }) {
+    return InternalSurveyData(
+      floors: floors ?? this.floors,
+      rooms: rooms ?? this.rooms,
+      passages: passages ?? this.passages,
+      activeFloorId: activeFloorId ?? this.activeFloorId,
+      activeRoomId: activeRoomId ?? this.activeRoomId,
+      activeWallId: activeWallId ?? this.activeWallId,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'floors': floors.map((f) => f.toJson()).toList(),
+        'rooms': rooms.map((r) => r.toJson()).toList(),
+        'passages': passages.map((p) => p.toJson()).toList(),
+        'activeFloorId': activeFloorId,
+        'activeRoomId': activeRoomId,
+        'activeWallId': activeWallId,
+      };
+
+  factory InternalSurveyData.fromJson(Map<String, dynamic> json) {
+    return InternalSurveyData(
+      floors: (json['floors'] as List<dynamic>? ?? [])
+          .map((e) => InternalFloor.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      rooms: (json['rooms'] as List<dynamic>? ?? [])
+          .map((e) => InternalRoom.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      passages: (json['passages'] as List<dynamic>? ?? [])
+          .map((e) => RoomPassage.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      activeFloorId: json['activeFloorId'] as String?,
+      activeRoomId: json['activeRoomId'] as String?,
+      activeWallId: json['activeWallId'] as String?,
+    );
+  }
+}
+
+class PlanExistingMarker {
+  final String code;
+  final String label;
+  final CrosshairParams params;
+  final List<String> pointNames;
+
+  const PlanExistingMarker({
+    required this.code,
+    required this.label,
+    required this.params,
+    this.pointNames = const [],
+  });
+}
+
+class PlanQuotaSegment {
+  final CrosshairParams fromParams;
+  final CrosshairParams toParams;
+  final String measureLabel;
+  final String fromLabel;
+  final String toLabel;
+
+  const PlanQuotaSegment({
+    required this.fromParams,
+    required this.toParams,
+    required this.measureLabel,
+    required this.fromLabel,
+    required this.toLabel,
+  });
+}
+
+class SurveyPoint {
+  final int id;
+  final String projectId;
+  final int timestampMillis;
+  final DistoModel distoModel;
+  final String measure;
+  final String? screenImgPath;
+  final String fromPoint;
+  final String toPoint;
+  final String notes;
+  final int planIndex; // 1 | 2
+  final CrosshairParams? planParams;
+  final CrosshairParams? planFromParams;
+  final String? refDaImgPath;
+  final String? refDaRawPath;
+  final CrosshairParams refDaParams;
+  final String? refAImgPath;
+  final String? refARawPath;
+  final CrosshairParams refAParams;
+  final SyncStatus syncStatus;
+
+  const SurveyPoint({
+    required this.id,
+    required this.projectId,
+    required this.timestampMillis,
+    required this.distoModel,
+    required this.measure,
+    this.screenImgPath,
+    required this.fromPoint,
+    required this.toPoint,
+    this.notes = '',
+    this.planIndex = 1,
+    this.planParams,
+    this.planFromParams,
+    this.refDaImgPath,
+    this.refDaRawPath,
+    this.refDaParams = defaultCrosshairParams,
+    this.refAImgPath,
+    this.refARawPath,
+    this.refAParams = defaultCrosshairParams,
+    this.syncStatus = SyncStatus.localOnly,
+  });
+
+  SurveyPoint copyWith({
+    int? id,
+    String? projectId,
+    int? timestampMillis,
+    DistoModel? distoModel,
+    String? measure,
+    String? screenImgPath,
+    bool clearScreenImgPath = false,
+    String? fromPoint,
+    String? toPoint,
+    String? notes,
+    int? planIndex,
+    CrosshairParams? planParams,
+    bool clearPlanParams = false,
+    CrosshairParams? planFromParams,
+    bool clearPlanFromParams = false,
+    String? refDaImgPath,
+    bool clearRefDaImgPath = false,
+    String? refDaRawPath,
+    bool clearRefDaRawPath = false,
+    CrosshairParams? refDaParams,
+    String? refAImgPath,
+    bool clearRefAImgPath = false,
+    String? refARawPath,
+    bool clearRefARawPath = false,
+    CrosshairParams? refAParams,
+    SyncStatus? syncStatus,
+  }) {
+    return SurveyPoint(
+      id: id ?? this.id,
+      projectId: projectId ?? this.projectId,
+      timestampMillis: timestampMillis ?? this.timestampMillis,
+      distoModel: distoModel ?? this.distoModel,
+      measure: measure ?? this.measure,
+      screenImgPath:
+          clearScreenImgPath ? null : (screenImgPath ?? this.screenImgPath),
+      fromPoint: fromPoint ?? this.fromPoint,
+      toPoint: toPoint ?? this.toPoint,
+      notes: notes ?? this.notes,
+      planIndex: planIndex ?? this.planIndex,
+      planParams: clearPlanParams ? null : (planParams ?? this.planParams),
+      planFromParams:
+          clearPlanFromParams ? null : (planFromParams ?? this.planFromParams),
+      refDaImgPath:
+          clearRefDaImgPath ? null : (refDaImgPath ?? this.refDaImgPath),
+      refDaRawPath:
+          clearRefDaRawPath ? null : (refDaRawPath ?? this.refDaRawPath),
+      refDaParams: refDaParams ?? this.refDaParams,
+      refAImgPath: clearRefAImgPath ? null : (refAImgPath ?? this.refAImgPath),
+      refARawPath: clearRefARawPath ? null : (refARawPath ?? this.refARawPath),
+      refAParams: refAParams ?? this.refAParams,
+      syncStatus: syncStatus ?? this.syncStatus,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'projectId': projectId,
+        'timestampMillis': timestampMillis,
+        'distoModel': distoModel == DistoModel.d5 ? 'D5' : 'CLASSIC',
+        'measure': measure,
+        'screenImgPath': screenImgPath,
+        'fromPoint': fromPoint,
+        'toPoint': toPoint,
+        'notes': notes,
+        'planIndex': planIndex,
+        'planParams': planParams?.toJson(),
+        'planFromParams': planFromParams?.toJson(),
+        'refDaImgPath': refDaImgPath,
+        'refDaRawPath': refDaRawPath,
+        'refDaParams': refDaParams.toJson(),
+        'refAImgPath': refAImgPath,
+        'refARawPath': refARawPath,
+        'refAParams': refAParams.toJson(),
+        'syncStatus': syncStatus.name,
+      };
+
+  factory SurveyPoint.fromJson(Map<String, dynamic> json) {
+    return SurveyPoint(
+      id: (json['id'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+      projectId: json['projectId'] as String? ?? 'proj_initial',
+      timestampMillis: (json['timestampMillis'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+      distoModel:
+          (json['distoModel'] as String?) == 'D5' ? DistoModel.d5 : DistoModel.classic,
+      measure: json['measure'] as String? ?? '',
+      screenImgPath: json['screenImgPath'] as String?,
+      fromPoint: json['fromPoint'] as String? ?? '',
+      toPoint: json['toPoint'] as String? ?? '',
+      notes: json['notes'] as String? ?? '',
+      planIndex: ((json['planIndex'] as num?)?.toInt() ?? 1) == 2 ? 2 : 1,
+      planParams: json['planParams'] != null
+          ? CrosshairParams.fromJson(
+              Map<String, dynamic>.from(json['planParams'] as Map))
+          : null,
+      planFromParams: json['planFromParams'] != null
+          ? CrosshairParams.fromJson(
+              Map<String, dynamic>.from(json['planFromParams'] as Map))
+          : null,
+      refDaImgPath: json['refDaImgPath'] as String?,
+      refDaRawPath: json['refDaRawPath'] as String?,
+      refDaParams: json['refDaParams'] != null
+          ? CrosshairParams.fromJson(
+              Map<String, dynamic>.from(json['refDaParams'] as Map))
+          : defaultCrosshairParams,
+      refAImgPath: json['refAImgPath'] as String?,
+      refARawPath: json['refARawPath'] as String?,
+      refAParams: json['refAParams'] != null
+          ? CrosshairParams.fromJson(
+              Map<String, dynamic>.from(json['refAParams'] as Map))
+          : defaultCrosshairParams,
+      syncStatus: SyncStatus.localOnly,
+    );
+  }
+}
+
+class SurveyProject {
+  final String id;
+  final String projectTitle;
+  final String surveyDateTime;
+  final String startCoordinates;
+  final DistoModel distoModel;
+  final SurveyMode surveyMode;
+  final bool hasChosenMode;
+  final ProjectStatus status;
+  final InternalSurveyData? internalData;
+  final String? plan1ImgPath;
+  final String? plan2ImgPath;
+  final SyncStatus syncStatus;
+  final int createdAtMillis;
+  final int updatedAtMillis;
+
+  const SurveyProject({
+    required this.id,
+    required this.projectTitle,
+    required this.surveyDateTime,
+    required this.startCoordinates,
+    required this.distoModel,
+    required this.surveyMode,
+    this.hasChosenMode = true,
+    this.status = ProjectStatus.active,
+    this.internalData,
+    this.plan1ImgPath,
+    this.plan2ImgPath,
+    this.syncStatus = SyncStatus.localOnly,
+    required this.createdAtMillis,
+    required this.updatedAtMillis,
+  });
+
+  SurveyProject copyWith({
+    String? id,
+    String? projectTitle,
+    String? surveyDateTime,
+    String? startCoordinates,
+    DistoModel? distoModel,
+    SurveyMode? surveyMode,
+    bool? hasChosenMode,
+    ProjectStatus? status,
+    InternalSurveyData? internalData,
+    String? plan1ImgPath,
+    bool clearPlan1ImgPath = false,
+    String? plan2ImgPath,
+    bool clearPlan2ImgPath = false,
+    SyncStatus? syncStatus,
+    int? createdAtMillis,
+    int? updatedAtMillis,
+  }) {
+    return SurveyProject(
+      id: id ?? this.id,
+      projectTitle: projectTitle ?? this.projectTitle,
+      surveyDateTime: surveyDateTime ?? this.surveyDateTime,
+      startCoordinates: startCoordinates ?? this.startCoordinates,
+      distoModel: distoModel ?? this.distoModel,
+      surveyMode: surveyMode ?? this.surveyMode,
+      hasChosenMode: hasChosenMode ?? this.hasChosenMode,
+      status: status ?? this.status,
+      internalData: internalData ?? this.internalData,
+      plan1ImgPath:
+          clearPlan1ImgPath ? null : (plan1ImgPath ?? this.plan1ImgPath),
+      plan2ImgPath:
+          clearPlan2ImgPath ? null : (plan2ImgPath ?? this.plan2ImgPath),
+      syncStatus: syncStatus ?? this.syncStatus,
+      createdAtMillis: createdAtMillis ?? this.createdAtMillis,
+      updatedAtMillis: updatedAtMillis ?? this.updatedAtMillis,
+    );
+  }
+
+  String toRawJson() => jsonEncode(toJson());
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'projectTitle': projectTitle,
+        'surveyDateTime': surveyDateTime,
+        'startCoordinates': startCoordinates,
+        'distoModel': distoModel == DistoModel.d5 ? 'D5' : 'CLASSIC',
+        'surveyMode': surveyMode == SurveyMode.internoPlanimetrico
+            ? 'INTERNO_PLANIMETRICO'
+            : 'PUNTUALE',
+        'hasChosenMode': hasChosenMode,
+        'status': status == ProjectStatus.closed ? 'CLOSED' : 'ACTIVE',
+        'internalData': internalData?.toJson(),
+        'plan1ImgPath': plan1ImgPath,
+        'plan2ImgPath': plan2ImgPath,
+        'syncStatus': syncStatus.name,
+        'createdAtMillis': createdAtMillis,
+        'updatedAtMillis': updatedAtMillis,
+      };
+
+  factory SurveyProject.fromJson(Map<String, dynamic> json) {
+    return SurveyProject(
+      id: json['id'] as String? ?? 'proj_initial',
+      projectTitle: json['projectTitle'] as String? ?? '',
+      surveyDateTime: json['surveyDateTime'] as String? ?? '',
+      startCoordinates: json['startCoordinates'] as String? ?? '',
+      distoModel:
+          (json['distoModel'] as String?) == 'D5' ? DistoModel.d5 : DistoModel.classic,
+      surveyMode: (json['surveyMode'] as String?) == 'INTERNO_PLANIMETRICO'
+          ? SurveyMode.internoPlanimetrico
+          : SurveyMode.puntuale,
+      hasChosenMode: json['hasChosenMode'] as bool? ?? true,
+      status: (json['status'] as String?) == 'CLOSED'
+          ? ProjectStatus.closed
+          : ProjectStatus.active,
+      internalData: json['internalData'] != null
+          ? InternalSurveyData.fromJson(
+              Map<String, dynamic>.from(json['internalData'] as Map))
+          : null,
+      plan1ImgPath: json['plan1ImgPath'] as String?,
+      plan2ImgPath: json['plan2ImgPath'] as String?,
+      syncStatus: SyncStatus.localOnly,
+      createdAtMillis: (json['createdAtMillis'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+      updatedAtMillis: (json['updatedAtMillis'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}

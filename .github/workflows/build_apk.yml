@@ -56,21 +56,26 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Generate Android runner & configure permissions
-        working-directory: flutter_app
         run: |
           flutter create --platforms=android --org com.example .
           mkdir -p test
-          cat <<'EOF' > test/widget_test.dart
+          if [ ! -f test/widget_test.dart ]; then
+            cat <<'EOF' > test/widget_test.dart
+          import 'package:flutter/material.dart';
           import 'package:flutter_test/flutter_test.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
           import 'package:rilievo_disto/main.dart';
 
           void main() {
             testWidgets('RilievoDistoApp builds smoke test', (WidgetTester tester) async {
+              SharedPreferences.setMockInitialValues({});
               await tester.pumpWidget(const RilievoDistoApp());
+              await tester.pump(const Duration(milliseconds: 200));
               expect(find.byType(RilievoDistoApp), findsOneWidget);
             });
           }
           EOF
+          fi
           python3 - <<'PY'
           import os, re
           from pathlib import Path
@@ -190,7 +195,6 @@ jobs:
           PY
 
       - name: Configure Android release signing
-        working-directory: flutter_app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -298,14 +302,13 @@ jobs:
 
           keytool -list -keystore android/app/upload-keystore.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
 
-      - name: Install dependencies & analyze
-        working-directory: flutter_app
+      - name: Install dependencies, analyze & test
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
 
       - name: Build Release APK
-        working-directory: flutter_app
         run: |
           TS="$(date +%s)"
           echo "Building version 1.0.${TS}+${TS}"
@@ -315,7 +318,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rilievo-disto-apk
-          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
 
       - name: Prepare Firebase App Distribution metadata
         id: firebase_meta
@@ -411,7 +414,7 @@ jobs:
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
 
           ARGS=(
-            "flutter_app/build/app/outputs/flutter-apk/app-release.apk"
+            "build/app/outputs/flutter-apk/app-release.apk"
             "--app" "$FIREBASE_APP_ID"
             "--release-notes" "$RELEASE_NOTES"
           )

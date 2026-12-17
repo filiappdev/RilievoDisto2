@@ -1,0 +1,1210 @@
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import '../models/survey_models.dart';
+import '../services/internal_geometry.dart';
+
+class _CadQuoteHitBox {
+  final int wallIndex;
+  final WallDimensionSpan span;
+  final Offset centerPx;
+  final double wallLengthM;
+
+  const _CadQuoteHitBox({
+    required this.wallIndex,
+    required this.span,
+    required this.centerPx,
+    required this.wallLengthM,
+  });
+}
+
+class ScaledPlanEditorModal extends StatefulWidget {
+  final InternalRoom room;
+  final bool isClosed;
+  final ValueChanged<InternalRoom> onSaveRoom;
+
+  const ScaledPlanEditorModal({
+    super.key,
+    required this.room,
+    this.isClosed = false,
+    required this.onSaveRoom,
+  });
+
+  @override
+  State<ScaledPlanEditorModal> createState() => _ScaledPlanEditorModalState();
+}
+
+class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
+  late InternalRoom _room;
+  double _zoom = 1.0;
+  Offset _panOffset = Offset.zero;
+
+  OpeningKind? _draggingKind;
+  Offset? _dragPointerLocal;
+  ({int wallIndex, double offsetM, double widthM})? _snapPreview;
+
+  ({int wallIndex, String openingId})? _selectedOpening;
+  ({int wallIndex, String openingId})? _movingOpening;
+  int? _selectedWallIndex;
+
+  Offset? _lastPanPos;
+
+  @override
+  void initState() {
+    super.initState();
+    _room = widget.room;
+  }
+
+  void _commit(InternalRoom updated) {
+    setState(() => _room = updated);
+    widget.onSaveRoom(updated);
+  }
+
+  ({double scale, double offsetX, double offsetY}) _computeTransform(
+    List<OutwardWallFrame> frames,
+    Size size,
+  ) {
+    if (frames.isEmpty) {
+      return (scale: 40.0, offsetX: size.width / 2, offsetY: size.height / 2);
+    }
+    double minX = double.infinity, maxX = double.negativeInfinity;
+    double minY = double.infinity, maxY = double.negativeInfinity;
+    for (final f in frames) {
+      for (final p in [f.innerA, f.innerB, f.outerA, f.outerB]) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+    final spanW = math.max(1.0, maxX - minX);
+    final spanH = math.max(1.0, maxY - minY);
+    final fitScale = math.min(
+      (size.width - 110) / spanW,
+      (size.height - 130) / spanH,
+    );
+    final scale = math.max(18.0, fitScale) * _zoom;
+    final cx = (minX + maxX) / 2.0;
+    final cy = (minY + maxY) / 2.0;
+    return (
+      scale: scale,
+      offsetX: size.width / 2.0 - cx * scale + _panOffset.dx,
+      offsetY: size.height / 2.0 - cy * scale + _panOffset.dy,
+    );
+  }
+
+  Offset _worldToPx(
+    Point2D w,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) =>
+      Offset(w.x * tf.scale + tf.offsetX, w.y * tf.scale + tf.offsetY);
+
+  Point2D _pxToWorld(
+    Offset px,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) =>
+      Point2D((px.dx - tf.offsetX) / tf.scale, (px.dy - tf.offsetY) / tf.scale);
+
+  ({int wallIndex, double offsetM, double widthM})? _findSnapOnWalls(
+    Offset localPx,
+    OpeningKind kind,
+    List<OutwardWallFrame> frames,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    final defaultWidth = kind == OpeningKind.porta
+        ? (parseNumericMeasureM(_room.lastDoorWidthM) ?? 0.80)
+        : (parseNumericMeasureM(_room.lastWindowWidthM) ?? 1.20);
+
+    final ptWorld = _pxToWorld(localPx, tf);
+    const snapTolerancePx = 40.0;
+    int bestWall = -1;
+    double bestDistPx = snapTolerancePx;
+    double bestStartM = 0.0;
+
+    for (int i = 0; i < frames.length; i++) {
+      final f = frames[i];
+      if (f.lengthM < 0.25) continue;
+      final midA = Point2D(
+        (f.innerA.x + f.outerA.x) / 2.0,
+        (f.innerA.y + f.outerA.y) / 2.0,
+      );
+      final midB = Point2D(
+        (f.innerB.x + f.outerB.x) / 2.0,
+        (f.innerB.y + f.outerB.y) / 2.0,
+      );
+      final proj = projectPointOntoSegment(ptWorld, midA, midB);
+      final distPx = proj.dist * tf.scale;
+      if (distPx <= bestDistPx) {
+        bestDistPx = distPx;
+        bestWall = i;
+        final wClamped = math.min(f.lengthM, defaultWidth);
+        bestStartM = (proj.distFromStartM - wClamped / 2.0)
+            .clamp(0.0, math.max(0.0, f.lengthM - wClamped))
+            .toDouble();
+      }
+    }
+
+    if (bestWall == -1) return null;
+    final wClamped = math.min(frames[bestWall].lengthM, defaultWidth);
+    return (
+      wallIndex: bestWall,
+      offsetM: (bestStartM * 1000).round() / 1000.0,
+      widthM: wClamped,
+    );
+  }
+
+  void _placeOpeningAtSnap(
+    OpeningKind kind,
+    ({int wallIndex, double offsetM, double widthM}) snap,
+  ) {
+    final walls = [..._room.walls];
+    final targetWall = walls[snap.wallIndex];
+    final countOfKind = walls
+        .expand((w) => w.openings)
+        .where((o) => o.kind == kind)
+        .length;
+
+    final newOp = WallOpening(
+      id: makeInternalId('op'),
+      kind: kind,
+      label: '${kind == OpeningKind.porta ? 'P' : 'F'}${countOfKind + 1}',
+      offsetM: snap.offsetM,
+      widthM: kind == OpeningKind.porta
+          ? _room.lastDoorWidthM
+          : _room.lastWindowWidthM,
+      heightM: kind == OpeningKind.porta
+          ? _room.lastDoorHeightM
+          : _room.lastWindowHeightM,
+      sillHeightM:
+          kind == OpeningKind.porta ? '0.00' : _room.lastWindowSillHeightM,
+      hingeSide: OpeningHingeSide.left,
+      swingSide: OpeningSwingSide.inward,
+    );
+
+    walls[snap.wallIndex] = targetWall.copyWith(
+      openings: sortWallOpenings([...targetWall.openings, newOp]),
+    );
+    _commit(_room.copyWith(
+      walls: walls,
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
+    setState(() {
+      _selectedOpening = (wallIndex: snap.wallIndex, openingId: newOp.id);
+      _selectedWallIndex = null;
+    });
+  }
+
+  List<_CadQuoteHitBox> _buildQuoteHitBoxes(
+    List<OutwardWallFrame> frames,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    final list = <_CadQuoteHitBox>[];
+    for (int i = 0; i < frames.length && i < _room.walls.length; i++) {
+      final f = frames[i];
+      final wall = _room.walls[i];
+      if (wall.openings.isEmpty) continue;
+      final spans = computeWallDimensionSpans(f.lengthM, wall.openings);
+      for (final sp in spans) {
+        if (sp.kind == WallDimensionSpanKind.openingWidth) continue;
+        final midM = (sp.startM + sp.endM) / 2.0;
+        final quoteWorld = Point2D(
+          f.innerA.x + f.ux * midM + f.outX * (f.thicknessM + 0.42),
+          f.innerA.y + f.uy * midM + f.outY * (f.thicknessM + 0.42),
+        );
+        list.add(_CadQuoteHitBox(
+          wallIndex: i,
+          span: sp,
+          centerPx: _worldToPx(quoteWorld, tf),
+          wallLengthM: f.lengthM,
+        ));
+      }
+    }
+    return list;
+  }
+
+  ({int wallIndex, String openingId})? _hitTestOpening(
+    Offset pos,
+    List<OutwardWallFrame> frames,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    final ptWorld = _pxToWorld(pos, tf);
+    for (int i = 0; i < frames.length && i < _room.walls.length; i++) {
+      final f = frames[i];
+      final midA = Point2D(
+          (f.innerA.x + f.outerA.x) / 2, (f.innerA.y + f.outerA.y) / 2);
+      final midB = Point2D(
+          (f.innerB.x + f.outerB.x) / 2, (f.innerB.y + f.outerB.y) / 2);
+      final proj = projectPointOntoSegment(ptWorld, midA, midB);
+      final distPx = proj.dist * tf.scale;
+      final bandPx = math.max(22.0, (f.thicknessM * tf.scale) / 2.0 + 12.0);
+      if (distPx <= bandPx) {
+        for (final op in _room.walls[i].openings) {
+          final w = parseNumericMeasureM(op.widthM) ?? 0.8;
+          if (proj.distFromStartM >= op.offsetM - 0.14 &&
+              proj.distFromStartM <= op.offsetM + w + 0.14) {
+            return (wallIndex: i, openingId: op.id);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  void _moveExistingOpening(
+    Offset localPx,
+    ({int wallIndex, String openingId}) target,
+    List<OutwardWallFrame> frames,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    if (widget.isClosed) return;
+    final wallIdx = target.wallIndex;
+    if (wallIdx < 0 || wallIdx >= frames.length || wallIdx >= _room.walls.length) {
+      return;
+    }
+    final f = frames[wallIdx];
+    final ptWorld = _pxToWorld(localPx, tf);
+    final midA = Point2D(
+        (f.innerA.x + f.outerA.x) / 2.0, (f.innerA.y + f.outerA.y) / 2.0);
+    final midB = Point2D(
+        (f.innerB.x + f.outerB.x) / 2.0, (f.innerB.y + f.outerB.y) / 2.0);
+    final proj = projectPointOntoSegment(ptWorld, midA, midB);
+
+    final walls = [..._room.walls];
+    final ops = [...walls[wallIdx].openings];
+    final opIdx = ops.indexWhere((o) => o.id == target.openingId);
+    if (opIdx < 0) return;
+    final op = ops[opIdx];
+    final w = math.min(f.lengthM, parseNumericMeasureM(op.widthM) ?? 0.8);
+    final nextOffset = (proj.distFromStartM - w / 2.0)
+        .clamp(0.0, math.max(0.0, f.lengthM - w))
+        .toDouble();
+    final roundedOffset = (nextOffset * 1000).round() / 1000.0;
+    ops[opIdx] = op.copyWith(offsetM: roundedOffset);
+    walls[wallIdx] = walls[wallIdx].copyWith(openings: sortWallOpenings(ops));
+    _commit(_room.copyWith(
+      walls: walls,
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
+  }
+
+  void _handleCanvasTap(
+    Offset pos,
+    List<OutwardWallFrame> frames,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    if (widget.isClosed) return;
+    // 1. Check quote hit-boxes
+    final quotes = _buildQuoteHitBoxes(frames, tf);
+    for (final q in quotes) {
+      final d = math.sqrt(
+        math.pow(pos.dx - q.centerPx.dx, 2) + math.pow(pos.dy - q.centerPx.dy, 2),
+      );
+      if (d <= 26.0) {
+        _openQuoteEditDialog(q);
+        return;
+      }
+    }
+
+    // 2. Check placed openings or walls
+    final ptWorld = _pxToWorld(pos, tf);
+    for (int i = 0; i < frames.length && i < _room.walls.length; i++) {
+      final f = frames[i];
+      final midA = Point2D(
+          (f.innerA.x + f.outerA.x) / 2, (f.innerA.y + f.outerA.y) / 2);
+      final midB = Point2D(
+          (f.innerB.x + f.outerB.x) / 2, (f.innerB.y + f.outerB.y) / 2);
+      final proj = projectPointOntoSegment(ptWorld, midA, midB);
+      final distPx = proj.dist * tf.scale;
+      final bandPx = math.max(20.0, (f.thicknessM * tf.scale) / 2.0 + 10.0);
+      if (distPx <= bandPx) {
+        for (final op in _room.walls[i].openings) {
+          final w = parseNumericMeasureM(op.widthM) ?? 0.8;
+          if (proj.distFromStartM >= op.offsetM - 0.12 &&
+              proj.distFromStartM <= op.offsetM + w + 0.12) {
+            setState(() {
+              _selectedOpening = (wallIndex: i, openingId: op.id);
+              _selectedWallIndex = null;
+            });
+            return;
+          }
+        }
+        setState(() {
+          _selectedWallIndex = i;
+          _selectedOpening = null;
+        });
+        _openWallThicknessDialog(i);
+        return;
+      }
+    }
+
+    setState(() {
+      _selectedOpening = null;
+      _selectedWallIndex = null;
+    });
+  }
+
+  Future<void> _openWallThicknessDialog(int wallIdx) async {
+    if (widget.isClosed) return;
+    final wall = _room.walls[wallIdx];
+    final ctrl = TextEditingController(text: wall.thicknessM);
+    const presets = ['0.10', '0.15', '0.30', '0.40', '0.50'];
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Spessore ${wall.code}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Spessore muro (m)',
+                hintText: 'es. 0.30',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Preset rapidi (m)',
+              style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: presets
+                  .map(
+                    (p) => ActionChip(
+                      label: Text('${p}m'),
+                      onPressed: () {
+                        ctrl.text = p;
+                        Navigator.of(ctx).pop(p);
+                      },
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('Applica'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res != null && parseNumericMeasureM(res) != null) {
+      final walls = [..._room.walls];
+      walls[wallIdx] = walls[wallIdx].copyWith(thicknessM: res.replaceAll(',', '.'));
+      _commit(_room.copyWith(
+        walls: walls,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ));
+    }
+  }
+
+  Future<void> _openQuoteEditDialog(_CadQuoteHitBox q) async {
+    final ctrl = TextEditingController(text: q.span.lengthM.toStringAsFixed(2));
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${q.span.label} (${_room.walls[q.wallIndex].code})'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'Misura Disto (m)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('Applica'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    final val = parseNumericMeasureM(res) ??
+        (res?.trim() == '0' || res?.trim() == '0.00' ? 0.0 : null);
+    if (val != null) {
+      final walls = [..._room.walls];
+      final updatedOps = applyDimensionQuoteEdit(
+        q.wallLengthM,
+        walls[q.wallIndex].openings,
+        q.span,
+        val,
+      );
+      walls[q.wallIndex] = walls[q.wallIndex].copyWith(openings: updatedOps);
+      _commit(_room.copyWith(
+        walls: walls,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final solved = solveRoomPolygon(_room);
+    final thicknesses = _room.walls
+        .map((w) =>
+            parseNumericMeasureM(w.thicknessM) ??
+            double.parse(defaultWallThicknessM))
+        .toList();
+    final frames = computeOutwardEdgeFrames(solved.vertices, thicknesses);
+
+    WallOpening? activeOp;
+    if (_selectedOpening != null &&
+        _selectedOpening!.wallIndex < _room.walls.length) {
+      for (final o in _room.walls[_selectedOpening!.wallIndex].openings) {
+        if (o.id == _selectedOpening!.openingId) {
+          activeOp = o;
+          break;
+        }
+      }
+    }
+
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            'Disegno in scala · ${_room.name}',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          leading: IconButton(
+            icon: const Icon(Icons.close),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.zoom_out),
+              onPressed: () =>
+                  setState(() => _zoom = (_zoom / 1.25).clamp(0.4, 5.0).toDouble()),
+            ),
+            IconButton(
+              icon: const Icon(Icons.zoom_in),
+              onPressed: () =>
+                  setState(() => _zoom = (_zoom * 1.25).clamp(0.4, 5.0).toDouble()),
+            ),
+            IconButton(
+              icon: const Icon(Icons.center_focus_strong),
+              onPressed: () => setState(() {
+                _zoom = 1.0;
+                _panOffset = Offset.zero;
+              }),
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final size = Size(constraints.maxWidth, constraints.maxHeight);
+                  final tf = _computeTransform(frames, size);
+                  final quotes = _buildQuoteHitBoxes(frames, tf);
+
+                  return Listener(
+                    onPointerMove: (ev) {
+                      if (_draggingKind != null) {
+                        final local = ev.localPosition;
+                        final snap = _findSnapOnWalls(
+                            local, _draggingKind!, frames, tf);
+                        setState(() {
+                          _dragPointerLocal = local;
+                          _snapPreview = snap;
+                        });
+                      }
+                    },
+                    onPointerUp: (_) {
+                      if (_draggingKind != null) {
+                        if (_snapPreview != null) {
+                          _placeOpeningAtSnap(_draggingKind!, _snapPreview!);
+                        }
+                        setState(() {
+                          _draggingKind = null;
+                          _dragPointerLocal = null;
+                          _snapPreview = null;
+                        });
+                      }
+                    },
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        GestureDetector(
+                          onTapUp: (d) =>
+                              _handleCanvasTap(d.localPosition, frames, tf),
+                          onPanStart: (d) {
+                            _lastPanPos = d.localPosition;
+                            if (!widget.isClosed) {
+                              final hitOp = _hitTestOpening(
+                                  d.localPosition, frames, tf);
+                              if (hitOp != null) {
+                                setState(() {
+                                  _movingOpening = hitOp;
+                                  _selectedOpening = hitOp;
+                                  _selectedWallIndex = null;
+                                });
+                                return;
+                              }
+                            }
+                          },
+                          onPanUpdate: (d) {
+                            if (_draggingKind != null) return;
+                            if (_movingOpening != null) {
+                              _moveExistingOpening(
+                                  d.localPosition, _movingOpening!, frames, tf);
+                              return;
+                            }
+                            if (_lastPanPos == null) return;
+                            setState(() {
+                              _panOffset += d.localPosition - _lastPanPos!;
+                              _lastPanPos = d.localPosition;
+                            });
+                          },
+                          onPanEnd: (_) => setState(() {
+                            _lastPanPos = null;
+                            _movingOpening = null;
+                          }),
+                          child: CustomPaint(
+                            painter: _ScaledPlanPainter(
+                              room: _room,
+                              frames: frames,
+                              tf: tf,
+                              quotes: quotes,
+                              selectedOpeningId: _selectedOpening?.openingId,
+                              selectedWallIndex: _selectedWallIndex,
+                              draggingKind: _draggingKind,
+                              dragPointer: _dragPointerLocal,
+                              snapPreview: _snapPreview,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+
+                        // Top-left draggable Door & Window palette
+                        if (!widget.isClosed)
+                          Positioned(
+                            left: 12,
+                            top: 12,
+                            child: Card(
+                              elevation: 4,
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _DraggableOpeningPaletteChip(
+                                      kind: OpeningKind.porta,
+                                      label: 'Porta',
+                                      icon: Icons.door_front_door_outlined,
+                                      onDragStart: (globalPos) {
+                                        final box = context.findRenderObject()
+                                            as RenderBox?;
+                                        final local = box != null
+                                            ? box.globalToLocal(globalPos)
+                                            : Offset.zero;
+                                        setState(() {
+                                          _draggingKind = OpeningKind.porta;
+                                          _dragPointerLocal = local;
+                                        });
+                                      },
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _DraggableOpeningPaletteChip(
+                                      kind: OpeningKind.finestra,
+                                      label: 'Finestra',
+                                      icon: Icons.window_outlined,
+                                      onDragStart: (globalPos) {
+                                        final box = context.findRenderObject()
+                                            as RenderBox?;
+                                        final local = box != null
+                                            ? box.globalToLocal(globalPos)
+                                            : Offset.zero;
+                                        setState(() {
+                                          _draggingKind = OpeningKind.finestra;
+                                          _dragPointerLocal = local;
+                                        });
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+
+                        // Hint pill bottom-left
+                        Positioned(
+                          left: 12,
+                          bottom: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withAlpha(185),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              widget.isClosed
+                                  ? 'Progetto chiuso (sola lettura) · Riapri con Modifica'
+                                  : 'Trascina Porta/Finestra su un muro · Sposta quelle posizionate · Tocca muro/quote',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+
+            // Selected opening bottom drawer
+            if (activeOp != null && _selectedOpening != null)
+              _OpeningInspectorBar(
+                opening: activeOp,
+                wallCode: _room.walls[_selectedOpening!.wallIndex].code,
+                onUpdate: (updatedOp) {
+                  final wIdx = _selectedOpening!.wallIndex;
+                  final walls = [..._room.walls];
+                  final ops = walls[wIdx]
+                      .openings
+                      .map((o) => o.id == updatedOp.id ? updatedOp : o)
+                      .toList();
+                  walls[wIdx] = walls[wIdx].copyWith(openings: ops);
+
+                  if (updatedOp.kind == OpeningKind.porta) {
+                    _commit(_room.copyWith(
+                      walls: walls,
+                      lastDoorWidthM: updatedOp.widthM,
+                      lastDoorHeightM: updatedOp.heightM,
+                      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+                    ));
+                  } else {
+                    _commit(_room.copyWith(
+                      walls: walls,
+                      lastWindowWidthM: updatedOp.widthM,
+                      lastWindowHeightM: updatedOp.heightM,
+                      lastWindowSillHeightM: updatedOp.sillHeightM,
+                      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+                    ));
+                  }
+                },
+                onDelete: () {
+                  final wIdx = _selectedOpening!.wallIndex;
+                  final walls = [..._room.walls];
+                  walls[wIdx] = walls[wIdx].copyWith(
+                    openings: walls[wIdx]
+                        .openings
+                        .where((o) => o.id != activeOp!.id)
+                        .toList(),
+                  );
+                  _commit(_room.copyWith(
+                    walls: walls,
+                    updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+                  ));
+                  setState(() => _selectedOpening = null);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DraggableOpeningPaletteChip extends StatelessWidget {
+  final OpeningKind kind;
+  final String label;
+  final IconData icon;
+  final ValueChanged<Offset> onDragStart;
+
+  const _DraggableOpeningPaletteChip({
+    required this.kind,
+    required this.label,
+    required this.icon,
+    required this.onDragStart,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoor = kind == OpeningKind.porta;
+    final color = isDoor ? const Color(0xFFD97706) : const Color(0xFF0284C7);
+    return Listener(
+      onPointerDown: (ev) => onDragStart(ev.position),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: color.withAlpha(24),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 17, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OpeningInspectorBar extends StatefulWidget {
+  final WallOpening opening;
+  final String wallCode;
+  final ValueChanged<WallOpening> onUpdate;
+  final VoidCallback onDelete;
+
+  const _OpeningInspectorBar({
+    required this.opening,
+    required this.wallCode,
+    required this.onUpdate,
+    required this.onDelete,
+  });
+
+  @override
+  State<_OpeningInspectorBar> createState() => _OpeningInspectorBarState();
+}
+
+class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
+  late TextEditingController _wCtrl;
+  late TextEditingController _hCtrl;
+  late TextEditingController _hpCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _wCtrl = TextEditingController(text: widget.opening.widthM);
+    _hCtrl = TextEditingController(text: widget.opening.heightM);
+    _hpCtrl = TextEditingController(text: widget.opening.sillHeightM);
+  }
+
+  @override
+  void didUpdateWidget(covariant _OpeningInspectorBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.opening.id != widget.opening.id) {
+      _wCtrl.text = widget.opening.widthM;
+      _hCtrl.text = widget.opening.heightM;
+      _hpCtrl.text = widget.opening.sillHeightM;
+    }
+  }
+
+  @override
+  void dispose() {
+    _wCtrl.dispose();
+    _hCtrl.dispose();
+    _hpCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoor = widget.opening.kind == OpeningKind.porta;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                '${isDoor ? "Porta" : "Finestra"} ${widget.opening.label} su ${widget.wallCode}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: widget.onDelete,
+                icon: const Icon(Icons.delete_outline, color: Color(0xFFE30613)),
+                tooltip: 'Elimina apertura',
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _wCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Larghezza (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) =>
+                      widget.onUpdate(widget.opening.copyWith(widthM: v)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _hCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Altezza (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) =>
+                      widget.onUpdate(widget.opening.copyWith(heightM: v)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _hpCtrl,
+                  enabled: !isDoor,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'H da terra (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) =>
+                      widget.onUpdate(widget.opening.copyWith(sillHeightM: v)),
+                ),
+              ),
+            ],
+          ),
+          if (isDoor) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.swap_horiz, size: 16),
+                  label: Text(
+                    'Cerniera: ${widget.opening.hingeSide == OpeningHingeSide.left ? "Sinistra" : "Destra"}',
+                  ),
+                  onPressed: () => widget.onUpdate(
+                    widget.opening.copyWith(
+                      hingeSide:
+                          widget.opening.hingeSide == OpeningHingeSide.left
+                              ? OpeningHingeSide.right
+                              : OpeningHingeSide.left,
+                    ),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.sync_alt, size: 16),
+                  label: Text(
+                    'Apertura: ${widget.opening.swingSide == OpeningSwingSide.inward ? "Interno" : "Esterno"}',
+                  ),
+                  onPressed: () => widget.onUpdate(
+                    widget.opening.copyWith(
+                      swingSide:
+                          widget.opening.swingSide == OpeningSwingSide.inward
+                              ? OpeningSwingSide.outward
+                              : OpeningSwingSide.inward,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ScaledPlanPainter extends CustomPainter {
+  final InternalRoom room;
+  final List<OutwardWallFrame> frames;
+  final ({double scale, double offsetX, double offsetY}) tf;
+  final List<_CadQuoteHitBox> quotes;
+  final String? selectedOpeningId;
+  final int? selectedWallIndex;
+  final OpeningKind? draggingKind;
+  final Offset? dragPointer;
+  final ({int wallIndex, double offsetM, double widthM})? snapPreview;
+
+  _ScaledPlanPainter({
+    required this.room,
+    required this.frames,
+    required this.tf,
+    required this.quotes,
+    required this.selectedOpeningId,
+    required this.selectedWallIndex,
+    required this.draggingKind,
+    required this.dragPointer,
+    required this.snapPreview,
+  });
+
+  Offset _toPx(Point2D p) => Offset(p.x * tf.scale + tf.offsetX, p.y * tf.scale + tf.offsetY);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Metric architectural background grid (0.5m minor, 1.0m major)
+    final stepM = 0.5;
+    final minorPaint = Paint()
+      ..color = const Color(0xFF94A3B8).withAlpha(32)
+      ..strokeWidth = 0.7;
+    final majorPaint = Paint()
+      ..color = const Color(0xFF64748B).withAlpha(55)
+      ..strokeWidth = 1.0;
+
+    final leftW = (-tf.offsetX / tf.scale / stepM).floorToDouble() * stepM;
+    final rightW =
+        ((size.width - tf.offsetX) / tf.scale / stepM).ceilToDouble() * stepM;
+    for (double x = leftW; x <= rightW; x += stepM) {
+      final isMajor = ((x * 2).round() % 2 == 0);
+      final px = x * tf.scale + tf.offsetX;
+      canvas.drawLine(
+          Offset(px, 0), Offset(px, size.height), isMajor ? majorPaint : minorPaint);
+    }
+    final topW = (-tf.offsetY / tf.scale / stepM).floorToDouble() * stepM;
+    final bottomW =
+        ((size.height - tf.offsetY) / tf.scale / stepM).ceilToDouble() * stepM;
+    for (double y = topW; y <= bottomW; y += stepM) {
+      final isMajor = ((y * 2).round() % 2 == 0);
+      final py = y * tf.scale + tf.offsetY;
+      canvas.drawLine(
+          Offset(0, py), Offset(size.width, py), isMajor ? majorPaint : minorPaint);
+    }
+
+    if (frames.isEmpty) return;
+
+    // Room floor fill
+    final floorPath = Path()
+      ..moveTo(_toPx(frames.first.innerA).dx, _toPx(frames.first.innerA).dy);
+    for (final f in frames.skip(1)) {
+      final pt = _toPx(f.innerA);
+      floorPath.lineTo(pt.dx, pt.dy);
+    }
+    floorPath.close();
+    canvas.drawPath(floorPath, Paint()..color = const Color(0xFFF8FAFC));
+
+    // Double-line mitered walls
+    for (int i = 0; i < frames.length; i++) {
+      final f = frames[i];
+      final isSelWall = selectedWallIndex == i;
+      final quad = Path()
+        ..moveTo(_toPx(f.innerA).dx, _toPx(f.innerA).dy)
+        ..lineTo(_toPx(f.innerB).dx, _toPx(f.innerB).dy)
+        ..lineTo(_toPx(f.outerB).dx, _toPx(f.outerB).dy)
+        ..lineTo(_toPx(f.outerA).dx, _toPx(f.outerA).dy)
+        ..close();
+      canvas.drawPath(
+        quad,
+        Paint()
+          ..color = isSelWall
+              ? const Color(0xFFFEE2E2)
+              : const Color(0xFFE2E8F0),
+      );
+      canvas.drawLine(
+        _toPx(f.innerA),
+        _toPx(f.innerB),
+        Paint()
+          ..color = isSelWall ? const Color(0xFFE30613) : const Color(0xFF0F172A)
+          ..strokeWidth = 2.0,
+      );
+      canvas.drawLine(
+        _toPx(f.outerA),
+        _toPx(f.outerB),
+        Paint()
+          ..color = isSelWall ? const Color(0xFFE30613) : const Color(0xFF334155)
+          ..strokeWidth = 1.6,
+      );
+
+      // Wall thickness badge inside wall midpoint
+      final midWall = _toPx(Point2D(
+        (f.innerA.x + f.innerB.x) / 2 + f.outX * (f.thicknessM / 2),
+        (f.innerA.y + f.innerB.y) / 2 + f.outY * (f.thicknessM / 2),
+      ));
+      _paintTag(
+        canvas,
+        midWall,
+        '${room.walls[i].code} (${f.thicknessM.toStringAsFixed(2)})',
+        isSelWall ? const Color(0xFFE30613) : const Color(0xFF475569),
+      );
+
+      // Openings on this wall
+      for (final op in room.walls[i].openings) {
+        _drawOpening(canvas, f, op, op.id == selectedOpeningId);
+      }
+    }
+
+    // Quote badges
+    for (final q in quotes) {
+      _paintTag(
+        canvas,
+        q.centerPx,
+        '${q.span.lengthM.toStringAsFixed(2)} m',
+        const Color(0xFF0369A1),
+      );
+    }
+
+    // Snap magnetic preview
+    if (draggingKind != null) {
+      if (snapPreview != null) {
+        final f = frames[snapPreview!.wallIndex];
+        final tempOp = WallOpening(
+          id: 'preview',
+          kind: draggingKind!,
+          label: 'NEW',
+          offsetM: snapPreview!.offsetM,
+          widthM: snapPreview!.widthM.toStringAsFixed(2),
+          heightM: '1.40',
+          sillHeightM: draggingKind == OpeningKind.porta ? '0.00' : '1.00',
+        );
+        _drawOpening(canvas, f, tempOp, true);
+      } else if (dragPointer != null) {
+        canvas.drawCircle(
+          dragPointer!,
+          16,
+          Paint()..color = const Color(0xFFE30613).withAlpha(110),
+        );
+      }
+    }
+  }
+
+  void _drawOpening(
+    Canvas canvas,
+    OutwardWallFrame f,
+    WallOpening op,
+    bool highlighted,
+  ) {
+    final w = parseNumericMeasureM(op.widthM) ?? 0.8;
+    final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w)).toDouble();
+    final end = start + w;
+    final iA = Point2D(f.innerA.x + f.ux * start, f.innerA.y + f.uy * start);
+    final iB = Point2D(f.innerA.x + f.ux * end, f.innerA.y + f.uy * end);
+    final oA = Point2D(iA.x + f.outX * f.thicknessM, iA.y + f.outY * f.thicknessM);
+    final oB = Point2D(iB.x + f.outX * f.thicknessM, iB.y + f.outY * f.thicknessM);
+
+    final clearQuad = Path()
+      ..moveTo(_toPx(iA).dx, _toPx(iA).dy)
+      ..lineTo(_toPx(iB).dx, _toPx(iB).dy)
+      ..lineTo(_toPx(oB).dx, _toPx(oB).dy)
+      ..lineTo(_toPx(oA).dx, _toPx(oA).dy)
+      ..close();
+    canvas.drawPath(clearQuad, Paint()..color = Colors.white);
+
+    final stroke = Paint()
+      ..color = highlighted
+          ? const Color(0xFFE30613)
+          : (op.kind == OpeningKind.porta
+              ? const Color(0xFFD97706)
+              : const Color(0xFF0284C7))
+      ..strokeWidth = highlighted ? 2.4 : 1.7;
+
+    canvas.drawLine(_toPx(iA), _toPx(oA), stroke);
+    canvas.drawLine(_toPx(iB), _toPx(oB), stroke);
+
+    if (op.kind == OpeningKind.finestra) {
+      canvas.drawLine(_toPx(iA), _toPx(iB), stroke);
+      canvas.drawLine(_toPx(oA), _toPx(oB), stroke);
+      final g1A = Point2D(
+          iA.x + f.outX * f.thicknessM * 0.42, iA.y + f.outY * f.thicknessM * 0.42);
+      final g1B = Point2D(
+          iB.x + f.outX * f.thicknessM * 0.42, iB.y + f.outY * f.thicknessM * 0.42);
+      final g2A = Point2D(
+          iA.x + f.outX * f.thicknessM * 0.58, iA.y + f.outY * f.thicknessM * 0.58);
+      final g2B = Point2D(
+          iB.x + f.outX * f.thicknessM * 0.58, iB.y + f.outY * f.thicknessM * 0.58);
+      canvas.drawLine(_toPx(g1A), _toPx(g1B), stroke);
+      canvas.drawLine(_toPx(g2A), _toPx(g2B), stroke);
+    } else {
+      final swingVec = op.swingSide == OpeningSwingSide.inward
+          ? Point2D(f.inX, f.inY)
+          : Point2D(f.outX, f.outY);
+      final hinge = op.hingeSide == OpeningHingeSide.left
+          ? (op.swingSide == OpeningSwingSide.inward ? iA : oA)
+          : (op.swingSide == OpeningSwingSide.inward ? iB : oB);
+      final latch = op.hingeSide == OpeningHingeSide.left
+          ? (op.swingSide == OpeningSwingSide.inward ? iB : oB)
+          : (op.swingSide == OpeningSwingSide.inward ? iA : oA);
+      final tip = Point2D(hinge.x + swingVec.x * w, hinge.y + swingVec.y * w);
+      final hPx = _toPx(hinge);
+      final lPx = _toPx(latch);
+      final tPx = _toPx(tip);
+      canvas.drawLine(hPx, tPx, stroke);
+
+      final rPx = w * tf.scale;
+      final a1 = math.atan2(lPx.dy - hPx.dy, lPx.dx - hPx.dx);
+      final a2 = math.atan2(tPx.dy - hPx.dy, tPx.dx - hPx.dx);
+      double sweep = a2 - a1;
+      while (sweep > math.pi) {
+        sweep -= 2 * math.pi;
+      }
+      while (sweep < -math.pi) {
+        sweep += 2 * math.pi;
+      }
+      canvas.drawArc(
+        Rect.fromCircle(center: hPx, radius: rPx),
+        a1,
+        sweep,
+        false,
+        Paint()
+          ..color = stroke.color.withAlpha(170)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+  }
+
+  void _paintTag(Canvas canvas, Offset center, String text, Color bg) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: center,
+          width: tp.width + 10,
+          height: tp.height + 4,
+        ),
+        const Radius.circular(6),
+      ),
+      Paint()..color = bg.withAlpha(220),
+    );
+    tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - tp.height / 2));
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScaledPlanPainter oldDelegate) => true;
+}
