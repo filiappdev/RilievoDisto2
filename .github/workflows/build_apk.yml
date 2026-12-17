@@ -15,6 +15,11 @@ on:
         required: false
         type: string
         default: ""
+      testers:
+        description: "Email tester Firebase (separate da virgola, opzionale)"
+        required: false
+        type: string
+        default: ""
       release_notes:
         description: "Note di rilascio per Firebase App Distribution"
         required: false
@@ -47,6 +52,9 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Generate Android runner & configure permissions
         working-directory: flutter_app
         run: |
@@ -64,7 +72,9 @@ jobs:
           }
           EOF
           python3 - <<'PY'
+          import os, re
           from pathlib import Path
+
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text()
           perms = (
@@ -76,6 +86,93 @@ jobs:
           if "ACCESS_FINE_LOCATION" not in text:
               text = text.replace("<application", perms + "    <application", 1)
               manifest.write_text(text)
+
+          # Avoid re-downloading ~1GB Android NDK on every CI run:
+          # use the NDK already pre-installed on the runner, or remove flutter.ndkVersion.
+          ndk_candidates = []
+          for env_var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+              sdk = os.environ.get(env_var)
+              if sdk:
+                  ndk_dir = Path(sdk) / "ndk"
+                  if ndk_dir.is_dir():
+                      for child in sorted(ndk_dir.iterdir()):
+                          if child.is_dir() and (child / "source.properties").is_file():
+                              ndk_candidates.append(child.name)
+
+          for env_var in ("ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME", "ANDROID_NDK_ROOT"):
+              val = os.environ.get(env_var)
+              if val and Path(val).is_dir() and (Path(val) / "source.properties").is_file():
+                  ndk_candidates.append(Path(val).name)
+
+          installed_ndk = ndk_candidates[-1] if ndk_candidates else None
+
+          for gradle_file in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")):
+              if not gradle_file.exists():
+                  continue
+              gtxt = gradle_file.read_text(encoding="utf-8")
+              if installed_ndk:
+                  gtxt = re.sub(
+                      r'ndkVersion\s*=\s*flutter\.ndkVersion',
+                      f'ndkVersion = "{installed_ndk}"',
+                      gtxt,
+                  )
+                  gtxt = re.sub(
+                      r'ndkVersion\s+flutter\.ndkVersion',
+                      f'ndkVersion "{installed_ndk}"',
+                      gtxt,
+                  )
+                  print(f"Using pre-installed runner NDK in {gradle_file}: {installed_ndk}")
+              else:
+                  gtxt = re.sub(r'^\s*ndkVersion\s*=?\s*flutter\.ndkVersion\s*\n', '', gtxt, flags=re.MULTILINE)
+                  print(f"Removed flutter.ndkVersion from {gradle_file}")
+              gradle_file.write_text(gtxt, encoding="utf-8")
+
+          if installed_ndk:
+              root_kts = Path("android/build.gradle.kts")
+              root_groovy = Path("android/build.gradle")
+              if root_kts.exists():
+                  rtxt = root_kts.read_text(encoding="utf-8")
+                  pin_kts = (
+                      "subprojects {\n"
+                      "    plugins.withId(\"com.android.library\") {\n"
+                      "        extensions.findByName(\"android\")?.let { ext ->\n"
+                      "            ext.javaClass.methods\n"
+                      "                .firstOrNull { it.name == \"setNdkVersion\" && it.parameterCount == 1 }\n"
+                      f"                ?.invoke(ext, \"{installed_ndk}\")\n"
+                      "        }\n"
+                      "    }\n"
+                      "}\n\n"
+                  )
+                  marker = 'project.evaluationDependsOn(":app")'
+                  if "com.android.library" not in rtxt and marker in rtxt:
+                      rtxt = re.sub(
+                          r'subprojects\s*\{\s*\n\s*project\.evaluationDependsOn\(":app"\)',
+                          pin_kts + 'subprojects {\n    project.evaluationDependsOn(":app")',
+                          rtxt,
+                          count=1,
+                      )
+                      root_kts.write_text(rtxt, encoding="utf-8")
+                      print(f"Pinned subprojects in {root_kts} to NDK {installed_ndk}")
+              elif root_groovy.exists():
+                  rtxt = root_groovy.read_text(encoding="utf-8")
+                  pin_groovy = (
+                      "subprojects {\n"
+                      "    plugins.withId('com.android.library') {\n"
+                      "        android {\n"
+                      f"            ndkVersion = '{installed_ndk}'\n"
+                      "        }\n"
+                      "    }\n"
+                      "}\n\n"
+                  )
+                  if "com.android.library" not in rtxt and "evaluationDependsOn(':app')" in rtxt:
+                      rtxt = re.sub(
+                          r"subprojects\s*\{\s*\n\s*project\.evaluationDependsOn\(':app'\)",
+                          pin_groovy + "subprojects {\n    project.evaluationDependsOn(':app')",
+                          rtxt,
+                          count=1,
+                      )
+                      root_groovy.write_text(rtxt, encoding="utf-8")
+                      print(f"Pinned subprojects in {root_groovy} to NDK {installed_ndk}")
           PY
 
       - name: Configure Android release signing
@@ -209,8 +306,10 @@ jobs:
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           SECRET_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS }}
+          SECRET_TESTERS: ${{ secrets.FIREBASE_TESTERS }}
           INPUT_DISTRIBUTE: ${{ inputs.distribute_to_firebase }}
           INPUT_GROUPS: ${{ inputs.tester_groups }}
+          INPUT_TESTERS: ${{ inputs.testers }}
           INPUT_NOTES: ${{ inputs.release_notes }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
@@ -253,8 +352,10 @@ jobs:
 
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-          GROUPS="${INPUT_GROUPS:-$SECRET_GROUPS}"
+          GROUPS="$(printf '%s' "${INPUT_GROUPS:-$SECRET_GROUPS}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          TESTERS="$(printf '%s' "${INPUT_TESTERS:-$SECRET_TESTERS}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           echo "groups=$GROUPS" >> "$GITHUB_OUTPUT"
+          echo "testers=$TESTERS" >> "$GITHUB_OUTPUT"
 
           NOTES="${INPUT_NOTES:-}"
           if [ -z "$NOTES" ]; then
@@ -270,10 +371,28 @@ jobs:
 
       - name: Upload APK to Firebase App Distribution
         if: steps.firebase_meta.outputs.ready == 'true'
-        uses: wzieba/Firebase-Distribution-Github-Action@v1
-        with:
-          appId: ${{ secrets.FIREBASE_APP_ID }}
-          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          file: flutter_app/build/app/outputs/flutter-apk/app-release.apk
-          groups: ${{ steps.firebase_meta.outputs.groups }}
-          releaseNotes: ${{ steps.firebase_meta.outputs.release_notes }}
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GROUPS: ${{ steps.firebase_meta.outputs.groups }}
+          TESTERS: ${{ steps.firebase_meta.outputs.testers }}
+          RELEASE_NOTES: ${{ steps.firebase_meta.outputs.release_notes }}
+        run: |
+          SA_FILE="${RUNNER_TEMP}/firebase-sa.json"
+          trap 'rm -f "$SA_FILE"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+
+          ARGS=(
+            "flutter_app/build/app/outputs/flutter-apk/app-release.apk"
+            "--app" "$FIREBASE_APP_ID"
+            "--release-notes" "$RELEASE_NOTES"
+          )
+          if [ -n "$GROUPS" ]; then
+            ARGS+=("--groups" "$GROUPS")
+          fi
+          if [ -n "$TESTERS" ]; then
+            ARGS+=("--testers" "$TESTERS")
+          fi
+
+          npx -y firebase-tools@latest appdistribution:distribute "${ARGS[@]}"
