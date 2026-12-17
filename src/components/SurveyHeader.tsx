@@ -22,7 +22,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import leicaBadgeImg from '../assets/images/leica_red_badge_icon_1796653928600.jpg';
+import leicaBadgeImg from '../assets/images/rilievo_disto_icon_1797467932495.jpg';
 import {
   DistoModel,
   PhotoSource,

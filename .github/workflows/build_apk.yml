@@ -87,6 +87,37 @@ jobs:
               text = text.replace("<application", perms + "    <application", 1)
               manifest.write_text(text)
 
+          icon_src = Path("assets/app_icon.png")
+          if icon_src.is_file():
+              import shutil, subprocess
+              densities = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              has_convert = shutil.which("convert") is not None
+              if not has_convert:
+                  try:
+                      import PIL  # noqa: F401
+                  except ImportError:
+                      subprocess.run(["python3", "-m", "pip", "install", "--quiet", "pillow"], check=True)
+              for folder, size in densities.items():
+                  out_dir = Path("android/app/src/main/res") / folder
+                  out_dir.mkdir(parents=True, exist_ok=True)
+                  out_file = out_dir / "ic_launcher.png"
+                  if has_convert:
+                      subprocess.run(["convert", str(icon_src), "-resize", f"{size}x{size}", str(out_file)], check=True)
+                  else:
+                      from PIL import Image
+                      with Image.open(icon_src) as im:
+                          im.resize((size, size), Image.Resampling.LANCZOS).save(out_file, format="PNG")
+              anydpi = Path("android/app/src/main/res/mipmap-anydpi-v26")
+              if anydpi.is_dir():
+                  shutil.rmtree(anydpi)
+              print("Updated Android launcher icons from assets/app_icon.png")
+
           # Avoid re-downloading ~1GB Android NDK on every CI run:
           # use the NDK already pre-installed on the runner, or remove flutter.ndkVersion.
           ndk_candidates = []
