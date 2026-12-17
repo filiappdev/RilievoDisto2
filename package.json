@@ -1,0 +1,25 @@
+{
+  "name": "rilievodisto2",
+  "version": "1.0.0",
+  "description": "Applicazione Flutter nativa (Dart 3) per rilievi sul campo con distanziometro laser Leica DISTO (Classic e D5), schema vani, editor CAD in scala, planimetria multi-piano ed esportazione AutoCAD DXF, Excel, CSV, JSON, Python e ZIP.",
+  "main": "index.js",
+  "directories": {
+    "lib": "lib",
+    "test": "test"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://filiappdev@github.com/filiappdev/RilievoDisto2.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/filiappdev/RilievoDisto2/issues"
+  },
+  "homepage": "https://github.com/filiappdev/RilievoDisto2#readme"
+}

@@ -397,8 +397,7 @@ Future<Uint8List?> renderBurnedCrosshairPng(
 Future<String?> saveBurnedCrosshairFile(
   String rawImgPath,
   CrosshairParams params,
-  String prefix,
-) async {
+  String prefix, {required String toPointLabel}) async {
   final bytes = await renderBurnedCrosshairPng(rawImgPath, params);
   if (bytes == null) return null;
   final dir = await getApplicationDocumentsDirectory();

@@ -170,7 +170,7 @@ List<RoomDiagonal> getRecommendedDiagonalsForVertices(
   return result;
 }
 
-enum WallChainPreset { blind, oneOpening, twoOpenings5Measures }
+enum WallChainPreset { blind, oneOpening, twoOpenings5Measures, twoOpenings, twoAperture, cieca, oneApertura }
 
 WallSegment createSegment(
   WallSegmentKind kind,

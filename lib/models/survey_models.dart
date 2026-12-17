@@ -21,10 +21,13 @@ enum WallSegmentKind { muro, apertura }
 enum OpeningType {
   finestra,
   porta,
-  portafinestra;
+  portafinestra,
+  muro;
 
   String get label {
     switch (this) {
+      case OpeningType.muro:
+        return 'Muro';
       case OpeningType.porta:
         return 'Porta';
       case OpeningType.portafinestra:

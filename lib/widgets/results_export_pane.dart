@@ -9,6 +9,24 @@ import '../services/plan_resolver.dart';
 import 'photo_preview_modal.dart';
 import 'plan_point_modal.dart';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:io' show File;
+
+Future<Uint8List?> renderPlanIfAvailableCustom(
+    String? path,
+    List<SurveyPoint> points,
+    List<PlanExistingMarker> markers, {
+      List<PlanQuotaSegment> segments = const [],
+    }) async {
+  if (path == null || path.isEmpty || kIsWeb) return null;
+
+  if (!File(path).existsSync()) {
+    return null;
+  }
+
+  return renderCompositePlanPng(path, markers, segments);
+}
+
 class ResultsExportPane extends StatefulWidget {
   final SurveyProject activeProject;
   final List<SurveyPoint> projectPoints;
@@ -57,14 +75,29 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
           '${widget.activeProject.id}_${widget.activeProject.plan1ImgPath}_${widget.activeProject.plan2ImgPath}_${widget.projectPoints.length}_${widget.activeProject.updatedAtMillis}';
       if (sig == _lastCompositeSig) return;
       _lastCompositeSig = sig;
+
       final p1Path = widget.activeProject.plan1ImgPath;
       final p2Path = widget.activeProject.plan2ImgPath;
-      final b1 = (p1Path != null && File(p1Path).existsSync())
-          ? await renderCompositePlanPng(p1Path, widget.projectPoints, 1)
-          : null;
-      final b2 = (p2Path != null && File(p2Path).existsSync())
-          ? await renderCompositePlanPng(p2Path, widget.projectPoints, 2)
-          : null;
+
+      final b1 = await renderPlanIfAvailableCustom(
+        p1Path,
+        widget.projectPoints,
+        resolvePlanOverlayMarkers(widget.projectPoints, 1, excludePointId: 0),
+        segments: const <PlanQuotaSegment>[],
+      );
+
+      final b2 = await renderPlanIfAvailableCustom(
+        p2Path,
+        widget.projectPoints,
+        resolvePlanOverlayMarkers(widget.projectPoints, 2, excludePointId: 0),
+        segments: const <PlanQuotaSegment>[],
+      );
+      // final b1 = (p1Path != null && File(p1Path).existsSync())
+      //     ? await renderCompositePlanPng(p1Path, widget.projectPoints, 1)
+      //     : null;
+      // final b2 = (p2Path != null && File(p2Path).existsSync())
+      //     ? await renderCompositePlanPng(p2Path, widget.projectPoints, 2)
+      //     : null;
       if (mounted) {
         setState(() {
           _plan1CompositeBytes = b1;
@@ -738,7 +771,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                         }).toList(),
                       ),
                     ),
-                    if (solved.solverMethod == SolverMethod.leastSquares) ...[
+                    if (solved.solverMethod == PolygonSolverMethod.leastSquares) ...[
                       const Divider(height: 16),
                       Text(
                         'Solver Minimi Quadrati (${solved.solverConstraintsCount} vincoli · ${solved.solverIterations} iter.) · '

@@ -8,6 +8,7 @@ import '../services/plan_resolver.dart';
 import 'crosshair_editor_modal.dart';
 import 'photo_preview_modal.dart';
 import 'plan_point_modal.dart';
+import 'package:flutter/foundation.dart';
 
 class PuntualeCapturePane extends StatefulWidget {
   final SurveyProject activeProject;
@@ -108,7 +109,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
             onPressed: () {
               final clean = extractNumericMeasureFromText(ctrl.text);
               Navigator.of(ctx).pop(
-                  clean.isNotEmpty ? clean : sanitizeDistoMeasureInput(ctrl.text));
+                  clean!.isNotEmpty ? clean : sanitizeDistoMeasureInput(ctrl.text));
             },
             child: const Text('Applica'),
           ),
@@ -148,11 +149,15 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       });
     } else {
       // Fallback: still keep raw image if dismissed
-      final burned = await saveBurnedCrosshairFile(
+      final burned = kIsWeb
+          ? null
+          : await saveBurnedCrosshairFile(
         picked.path,
         initial,
+        isDa ? 'ref_da' : 'ref_a', // <-- terzo parametro posizionale String prefix
         toPointLabel: _toCtrl.text.trim(),
       );
+
       if (!mounted) return;
       setState(() {
         if (isDa) {
@@ -201,7 +206,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       if (planPath == null || !File(planPath).existsSync()) return;
     }
 
-    final existing = resolvePlanOverlayMarkers(widget.projectPoints, _planIndex);
+    final existing = resolvePlanOverlayMarkers(widget.projectPoints, _planIndex, excludePointId: 0);
     final res = await showPlanPointModal(
       context,
       planImgPath: planPath,
@@ -1089,8 +1094,7 @@ class _PlanThumbPainter extends CustomPainter {
     if (fromParams != null && toParams != null) {
       drawPlanQuotaSegmentOverlay(
         canvas,
-        size.width,
-        size.height,
+        size,
         fromParams: fromParams!,
         toParams: toParams!,
         measureLabel: measureText,
@@ -1099,22 +1103,20 @@ class _PlanThumbPainter extends CustomPainter {
     if (fromParams != null) {
       drawPlanMarkerOverlay(
         canvas,
-        size.width,
-        size.height,
+        size,
         fromParams!,
         fromLabelText,
-        reticleImg: reticleImg,
+        // reticleImg: reticleImg,
         variant: 'DA',
       );
     }
     if (toParams != null) {
       drawPlanMarkerOverlay(
         canvas,
-        size.width,
-        size.height,
+        size,
         toParams!,
         labelText,
-        reticleImg: reticleImg,
+        // reticleImg: reticleImg,
         variant: 'A',
       );
     }

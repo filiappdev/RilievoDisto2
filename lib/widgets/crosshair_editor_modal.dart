@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
+import 'package:flutter/foundation.dart';
 
 class CrosshairEditResult {
   final CrosshairParams params;
@@ -90,10 +91,13 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
     if (_isSaving) return;
     setState(() => _isSaving = true);
     try {
-      final burned = await saveBurnedCrosshairFile(
+      final burned = kIsWeb
+          ? null
+          : await saveBurnedCrosshairFile(
         widget.rawImgPath,
         _params,
         widget.isDa ? 'ref_da' : 'ref_a',
+        toPointLabel: widget.toPointLabel?.trim() ?? '' // o '' se non presente su widget
       );
       if (!mounted) return;
       Navigator.of(context).pop(

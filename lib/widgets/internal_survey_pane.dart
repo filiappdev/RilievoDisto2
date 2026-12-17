@@ -407,9 +407,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                   backgroundColor: const Color(0xFFE30613)),
               onPressed: () {
                 if (fromId == toId) return;
+                final fromRoom = rooms.firstWhere((r) => r.id == fromId);
                 Navigator.of(ctx).pop(
                   RoomPassage(
                     id: makeInternalId('pass'),
+                    floorId: fromRoom.floorId,
                     fromRoomId: fromId,
                     toRoomId: toId,
                     openingLabel: labelCtrl.text.trim().isEmpty
@@ -417,7 +419,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                         : labelCtrl.text.trim(),
                     wallThicknessM: thickCtrl.text.trim().isEmpty
                         ? '0.30'
-                        : thickCtrl.text.trim().replaceAll(',', '.'),
+                        : thickCtrl.text.trim().replaceAll(',', '.'), timestampMillis: 0,
                   ),
                 );
               },
@@ -1116,7 +1118,10 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           : () {
                               final nextSegs = [
                                 ...activeWall.segments,
-                                createSegment(WallSegmentKind.muro,
+                                createSegment(
+                                    WallSegmentKind.muro,
+                                    activeWall.segments.length,
+                                    OpeningType.muro,
                                     'Spalla ${activeWall.segments.length + 1}'),
                               ];
                               final nextWalls = activeRoom.walls
@@ -1137,8 +1142,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                               final nextSegs = [
                                 ...activeWall.segments,
                                 createSegment(WallSegmentKind.apertura,
-                                    'Finestra',
-                                    openingType: OpeningType.finestra),
+                                    activeWall.segments.length,
+                                    OpeningType.finestra,
+                                    'Finestra'),
                               ];
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
@@ -1158,8 +1164,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                               final nextSegs = [
                                 ...activeWall.segments,
                                 createSegment(WallSegmentKind.apertura,
-                                    'Porta',
-                                    openingType: OpeningType.porta),
+                                activeWall.segments.length,
+                                OpeningType.porta,
+                                'Porta'),
                               ];
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
@@ -1830,4 +1837,11 @@ class _ModeChoiceCard extends StatelessWidget {
       ),
     );
   }
+}
+
+enum SquarenessStatus {
+  squared,
+  slightlySkewed,
+  skewed,
+  unknown,
 }

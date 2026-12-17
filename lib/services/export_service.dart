@@ -720,7 +720,7 @@ Future<Uint8List> buildProjectXlsxBytes(
   if (project.plan1ImgPath != null) {
     final comp1 = await renderCompositePlanPng(
       project.plan1ImgPath!,
-      resolvePlanOverlayMarkers(points, 1),
+      resolvePlanOverlayMarkers(points, 1, excludePointId: 0),
       resolvePlanQuotaSegments(points, 1),
     );
     if (comp1 != null) {
@@ -734,14 +734,14 @@ Future<Uint8List> buildProjectXlsxBytes(
       planHeights[rIdx] = 280;
       planRows.add([
         'Planimetria 1 — visione generale',
-        '${resolvePlanOverlayMarkers(points, 1).length} pin',
+        '${resolvePlanOverlayMarkers(points, 1, excludePointId: 0).length} pin',
       ]);
     }
   }
   if (project.plan2ImgPath != null) {
     final comp2 = await renderCompositePlanPng(
       project.plan2ImgPath!,
-      resolvePlanOverlayMarkers(points, 2),
+      resolvePlanOverlayMarkers(points, 2, excludePointId: 0),
       resolvePlanQuotaSegments(points, 2),
     );
     if (comp2 != null) {
@@ -755,7 +755,7 @@ Future<Uint8List> buildProjectXlsxBytes(
       planHeights[rIdx] = 280;
       planRows.add([
         'Planimetria 2 — visione generale',
-        '${resolvePlanOverlayMarkers(points, 2).length} pin',
+        '${resolvePlanOverlayMarkers(points, 2, excludePointId: 0).length} pin',
       ]);
     }
   }
@@ -893,7 +893,7 @@ Future<void> shareExportFormat(
     if (project.plan1ImgPath != null) {
       final comp1 = await renderCompositePlanPng(
         project.plan1ImgPath!,
-        resolvePlanOverlayMarkers(points, 1),
+        resolvePlanOverlayMarkers(points, 1, excludePointId: 0),
         resolvePlanQuotaSegments(points, 1),
       );
       if (comp1 != null) {
@@ -907,7 +907,7 @@ Future<void> shareExportFormat(
     if (project.plan2ImgPath != null) {
       final comp2 = await renderCompositePlanPng(
         project.plan2ImgPath!,
-        resolvePlanOverlayMarkers(points, 2),
+        resolvePlanOverlayMarkers(points, 2, excludePointId: 0),
         resolvePlanQuotaSegments(points, 2),
       );
       if (comp2 != null) {

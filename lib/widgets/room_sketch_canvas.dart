@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:rilievo_disto/services/crosshair_renderer.dart';
 import '../models/survey_models.dart';
 import '../services/internal_geometry.dart';
 import 'photo_preview_modal.dart';
@@ -138,8 +139,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     if (_freehandStroke.length >= 8) {
       final normalized = normalizeFreehandStrokeToVertices(
         _freehandStroke.map((o) => Point2D(o.dx, o.dy)).toList(),
-        canvasWidth: 360,
-        canvasHeight: 280,
+        360,
+        280,
       );
       widget.onChangeVertices(_relabeled(normalized));
       return;
@@ -245,8 +246,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     if (_isFreehandDrawing && _freehandStroke.length >= 8) {
       final normalized = normalizeFreehandStrokeToVertices(
         _freehandStroke.map((o) => Point2D(o.dx, o.dy)).toList(),
-        canvasWidth: size.width,
-        canvasHeight: size.height,
+        size.width,
+        size.height,
       );
       if (normalized.length >= 3) {
         widget.onChangeVertices(_relabeled(normalized));
