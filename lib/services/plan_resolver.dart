@@ -53,7 +53,9 @@ String formatMeasureQuotaLabel(String measureRaw) {
 
 List<PlanExistingMarker> resolvePlanOverlayMarkers(
   List<SurveyPoint> points,
-  int planIndex, {required int excludePointId}) {
+  int planIndex, {
+  int? excludePointId,
+}) {
   final markers = <PlanExistingMarker>[];
 
   void addOrReusePin(
@@ -98,6 +100,7 @@ List<PlanExistingMarker> resolvePlanOverlayMarkers(
 
   for (int idx = 0; idx < points.length; idx++) {
     final p = points[idx];
+    if (excludePointId != null && p.id == excludePointId) continue;
     if (p.planIndex != planIndex) continue;
     final numLabel = '${idx + 1}';
 

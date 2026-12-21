@@ -224,7 +224,7 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
         'Misura_da_punto': pt.fromPoint,
         'A_punto': pt.toPoint,
         'Note': pt.notes,
-        'Planimetria': 'PLAN ${pt.planIndex}',
+        'Planimetria': project.getPlanLabel(pt.planIndex),
         'Plan_DA_X_pct': pos.fromParams != null
             ? double.parse(pos.fromParams!.xPct.toStringAsFixed(1))
             : null,
@@ -243,7 +243,10 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
 }
 
 String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
-  String esc(String s) => '"${s.replaceAll('"', '""')}"';
+  String esc(String s) {
+    final clean = s.replaceAll('"', '""');
+    return '"$clean"';
+  }
   final lines = <String>[];
   if (project.surveyMode == SurveyMode.internoPlanimetrico) {
     lines.add(
@@ -312,7 +315,7 @@ String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
         p.fromPoint,
         p.toPoint,
         p.notes,
-        'PLAN ${p.planIndex}',
+        project.getPlanLabel(p.planIndex),
         pos.fromParams?.xPct.toStringAsFixed(1) ?? '',
         pos.fromParams?.yPct.toStringAsFixed(1) ?? '',
         pos.toParams?.xPct.toStringAsFixed(1) ?? '',
@@ -320,7 +323,7 @@ String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
       ].map(esc).join(';'));
     }
   }
-  return '${lines.join('\n')}\n';
+  return '${lines.join("\n")}\n';
 }
 
 Future<Uint8List> buildProjectXlsxBytes(
@@ -567,8 +570,7 @@ Future<Uint8List> buildProjectXlsxBytes(
 
   // Esterno / Puntuale XLSX with embedded photos & planimetries
   final hasAnyRefDa = points.any((p) => p.refDaImgPath != null);
-  final hasAnyPlan =
-      project.plan1ImgPath != null || project.plan2ImgPath != null;
+  final hasAnyPlan = project.activePlans.isNotEmpty;
 
   final headers = <String>[
     'ID',
@@ -644,8 +646,7 @@ Future<Uint8List> buildProjectXlsxBytes(
 
     String quotaCaption = '';
     if (hasAnyPlan && planQuotaCol >= 0) {
-      final basePlanPath =
-          pt.planIndex == 1 ? project.plan1ImgPath : project.plan2ImgPath;
+      final basePlanPath = project.getPlanImgPath(pt.planIndex);
       if (basePlanPath != null &&
           (pos.fromParams != null || pos.toParams != null)) {
         final qBytes = await renderRowQuotaPlanPng(
@@ -680,7 +681,7 @@ Future<Uint8List> buildProjectXlsxBytes(
       pt.fromPoint,
       pt.toPoint,
       pt.notes,
-      'PLAN ${pt.planIndex}',
+      project.getPlanLabel(pt.planIndex),
       pos.fromParams?.xPct.toStringAsFixed(1) ?? '',
       pos.fromParams?.yPct.toStringAsFixed(1) ?? '',
       pos.toParams?.xPct.toStringAsFixed(1) ?? '',
@@ -691,7 +692,7 @@ Future<Uint8List> buildProjectXlsxBytes(
       if (hasAnyPlan)
         quotaCaption.isNotEmpty
             ? quotaCaption
-            : 'PLAN ${pt.planIndex} (nessun pin)',
+            : '${project.getPlanLabel(pt.planIndex)} (nessun pin)',
     ]);
   }
 
@@ -710,52 +711,32 @@ Future<Uint8List> buildProjectXlsxBytes(
     ),
   ];
 
-  // Overview sheet for annotated Plan 1 / Plan 2
+  // Overview sheet for all annotated planimetrie
   final planRows = <List<String>>[
     ['Planimetria generale annotata', 'Dettagli'],
   ];
   final planImages = <XlsxCellImage>[];
   final planHeights = <int, double>{};
 
-  if (project.plan1ImgPath != null) {
-    final comp1 = await renderCompositePlanPng(
-      project.plan1ImgPath!,
-      resolvePlanOverlayMarkers(points, 1, excludePointId: 0),
-      resolvePlanQuotaSegments(points, 1),
+  for (final plan in project.activePlans) {
+    final markers = resolvePlanOverlayMarkers(points, plan.index, excludePointId: 0);
+    final comp = await renderCompositePlanPng(
+      plan.imgPath,
+      markers,
+      resolvePlanQuotaSegments(points, plan.index),
     );
-    if (comp1 != null) {
+    if (comp != null) {
       final rIdx = planRows.length;
       planImages.add(XlsxCellImage(
         col: 0,
         row: rIdx,
-        bytes: comp1,
+        bytes: comp,
         ext: 'png',
       ));
       planHeights[rIdx] = 280;
       planRows.add([
-        'Planimetria 1 — visione generale',
-        '${resolvePlanOverlayMarkers(points, 1, excludePointId: 0).length} pin',
-      ]);
-    }
-  }
-  if (project.plan2ImgPath != null) {
-    final comp2 = await renderCompositePlanPng(
-      project.plan2ImgPath!,
-      resolvePlanOverlayMarkers(points, 2, excludePointId: 0),
-      resolvePlanQuotaSegments(points, 2),
-    );
-    if (comp2 != null) {
-      final rIdx = planRows.length;
-      planImages.add(XlsxCellImage(
-        col: 0,
-        row: rIdx,
-        bytes: comp2,
-        ext: 'png',
-      ));
-      planHeights[rIdx] = 280;
-      planRows.add([
-        'Planimetria 2 — visione generale',
-        '${resolvePlanOverlayMarkers(points, 2, excludePointId: 0).length} pin',
+        '${plan.displayName} — visione generale',
+        '${markers.length} pin',
       ]);
     }
   }
@@ -890,31 +871,17 @@ Future<void> shareExportFormat(
         archive.addFile(ArchiveFile('foto/${code}_rif_A.jpg', a.length, a));
       }
     }
-    if (project.plan1ImgPath != null) {
-      final comp1 = await renderCompositePlanPng(
-        project.plan1ImgPath!,
-        resolvePlanOverlayMarkers(points, 1, excludePointId: 0),
-        resolvePlanQuotaSegments(points, 1),
+    for (final plan in project.activePlans) {
+      final comp = await renderCompositePlanPng(
+        plan.imgPath,
+        resolvePlanOverlayMarkers(points, plan.index, excludePointId: 0),
+        resolvePlanQuotaSegments(points, plan.index),
       );
-      if (comp1 != null) {
+      if (comp != null) {
         archive.addFile(ArchiveFile(
-          'planimetrie/${base}_planimetria_1_annotata.png',
-          comp1.length,
-          comp1,
-        ));
-      }
-    }
-    if (project.plan2ImgPath != null) {
-      final comp2 = await renderCompositePlanPng(
-        project.plan2ImgPath!,
-        resolvePlanOverlayMarkers(points, 2, excludePointId: 0),
-        resolvePlanQuotaSegments(points, 2),
-      );
-      if (comp2 != null) {
-        archive.addFile(ArchiveFile(
-          'planimetrie/${base}_planimetria_2_annotata.png',
-          comp2.length,
-          comp2,
+          'planimetrie/${base}_planimetria_${plan.index}_annotata.png',
+          comp.length,
+          comp,
         ));
       }
     }

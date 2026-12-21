@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
+import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
+import 'disto_model_toggle.dart';
 import 'photo_preview_modal.dart';
 import 'room_sketch_canvas.dart';
 import 'scaled_plan_editor_modal.dart';
@@ -14,6 +16,7 @@ class InternalSurveyPane extends StatefulWidget {
   final bool isDarkTheme;
   final bool isClosed;
   final ValueChanged<InternalSurveyData> onChangeInternalData;
+  final ValueChanged<DistoModel>? onDistoModelChanged;
 
   const InternalSurveyPane({
     super.key,
@@ -23,6 +26,7 @@ class InternalSurveyPane extends StatefulWidget {
     required this.isDarkTheme,
     this.isClosed = false,
     required this.onChangeInternalData,
+    this.onDistoModelChanged,
   });
 
   @override
@@ -37,7 +41,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
   late final TextEditingController _wallTotalCtrl;
   String? _lastRoomId;
   String? _lastWallId;
-  bool _showPartialsChain = true;
+  bool _showPartialsChain = false;
+  bool _isReadingWallOcr = false;
+  String? _readingDiagId;
 
   @override
   void initState() {
@@ -46,6 +52,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
     _ceilingCtrl = TextEditingController();
     _roomNotesCtrl = TextEditingController();
     _wallTotalCtrl = TextEditingController();
+    DistoOcrService.instance.warmUp();
   }
 
   @override
@@ -84,9 +91,78 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       ? ImageSource.gallery
       : ImageSource.camera;
 
-  Future<void> _pickRoomPhoto(InternalRoom room) async {
+  Future<void> _pickRoomPhoto(
+    InternalRoom room, {
+    ImageSource? sourceOverride,
+  }) async {
     if (widget.isClosed) return;
-    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 85);
+    ImageSource? src = sourceOverride;
+    if (src == null) {
+      final hasExisting = room.sketchPhotoPath != null &&
+          room.sketchPhotoPath!.isNotEmpty &&
+          File(room.sketchPhotoPath!).existsSync();
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  hasExisting
+                      ? 'Planimetria / foto vano (${room.name})'
+                      : 'Inserisci planimetria / foto vano (${room.name})',
+                  style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w800),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined,
+                    color: Color(0xFFE30613)),
+                title: const Text('Scatta foto con fotocamera'),
+                onTap: () => Navigator.of(ctx).pop('CAMERA'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined,
+                    color: Color(0xFFE30613)),
+                title: const Text('Scegli da galleria'),
+                onTap: () => Navigator.of(ctx).pop('GALLERY'),
+              ),
+              if (hasExisting)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline,
+                      color: Color(0xFFDC2626)),
+                  title: const Text(
+                    'Rimuovi immagine',
+                    style: TextStyle(color: Color(0xFFDC2626)),
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('REMOVE'),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      );
+      if (action == null || !mounted) return;
+      if (action == 'REMOVE') {
+        _updateRoom(
+          room.copyWith(
+            clearSketchPhotoPath: true,
+            photoZoom: 1.0,
+            photoPanX: 0.0,
+            photoPanY: 0.0,
+            updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        return;
+      }
+      src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
+    }
+
+    final picked = await _picker.pickImage(source: src, imageQuality: 90);
     if (picked == null || !mounted) return;
     _updateRoom(
       room.copyWith(
@@ -100,9 +176,65 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
     );
   }
 
+  InternalRoom? _findLatestRoom(String roomId) {
+    for (final r in widget.internalData.rooms) {
+      if (r.id == roomId) return r;
+    }
+    return null;
+  }
+
+  Future<String?> _readDistoMeasure(
+    String imagePath, {
+    required String targetLabel,
+    DistoModel? modelOverride,
+  }) async {
+    try {
+      final res = await DistoOcrService.instance.readMeasure(
+        imagePath,
+        model: modelOverride ?? widget.distoModel,
+      );
+      if (!mounted) return null;
+      if (res.measure != null && res.measure!.isNotEmpty) {
+        final clean = sanitizeDistoMeasureInput(res.measure!);
+        if (clean.isNotEmpty) {
+          final passTag = res.usedFallbackCrop ? ' · crop' : '';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'OCR $targetLabel: $clean m (${res.elapsedMs} ms$passTag)',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+          return clean;
+        }
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.unsupportedPlatform
+                ? 'OCR locale attivo sull\'app Android/iOS.'
+                : 'Misura $targetLabel non letta con certezza: inserisci manualmente.',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Errore durante la lettura OCR della foto.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
   Future<void> _pickWallTotalPhoto(InternalRoom room, InternalWall wall) async {
     if (widget.isClosed) return;
-    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 85);
+    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 88);
     if (picked == null || !mounted) return;
     final nextWalls = room.walls
         .map((w) => w.id == wall.id
@@ -113,6 +245,41 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       walls: nextWalls,
       updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
     ));
+
+    await _runWallTotalOcr(room, wall, picked.path);
+  }
+
+  Future<void> _runWallTotalOcr(
+    InternalRoom room,
+    InternalWall wall,
+    String imagePath, {
+    DistoModel? modelOverride,
+  }) async {
+    setState(() => _isReadingWallOcr = true);
+    try {
+      final ocrVal = await _readDistoMeasure(
+        imagePath,
+        targetLabel: 'parete ${wall.code}',
+        modelOverride: modelOverride,
+      );
+      if (ocrVal == null || !mounted) return;
+      final latestRoom = _findLatestRoom(room.id) ?? room;
+      final updatedWalls = latestRoom.walls
+          .map((w) => w.id == wall.id ? w.copyWith(totalLengthM: ocrVal) : w)
+          .toList();
+      if (_lastWallId == wall.id) {
+        _wallTotalCtrl.value = TextEditingValue(
+          text: ocrVal,
+          selection: TextSelection.collapsed(offset: ocrVal.length),
+        );
+      }
+      _updateRoom(latestRoom.copyWith(
+        walls: updatedWalls,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ));
+    } finally {
+      if (mounted) setState(() => _isReadingWallOcr = false);
+    }
   }
 
   Future<void> _pickSegmentPhoto(
@@ -122,7 +289,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
     required bool isOpeningPhoto,
   }) async {
     if (widget.isClosed) return;
-    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 85);
+    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 88);
     if (picked == null || !mounted) return;
     final nextSegs = wall.segments
         .map((s) => s.id == seg.id
@@ -138,11 +305,142 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       walls: nextWalls,
       updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
     ));
+
+    if (!isOpeningPhoto) {
+      final ocrVal = await _readDistoMeasure(
+        picked.path,
+        targetLabel: seg.label,
+      );
+      if (ocrVal == null || !mounted) return;
+      final latestRoom = _findLatestRoom(room.id) ?? room;
+      final updatedWalls = latestRoom.walls.map((w) {
+        if (w.id != wall.id) return w;
+        return w.copyWith(
+          segments: w.segments
+              .map((s) => s.id == seg.id ? s.copyWith(lengthM: ocrVal) : s)
+              .toList(),
+        );
+      }).toList();
+      _updateRoom(latestRoom.copyWith(
+        walls: updatedWalls,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ));
+    }
   }
 
-  Future<void> _pickDiagonalPhoto(InternalRoom room, RoomDiagonal diag) async {
+  Future<void> _runDiagonalOcr(
+    InternalRoom room,
+    RoomDiagonal diag,
+    String imagePath, {
+    DistoModel? modelOverride,
+  }) async {
+    setState(() => _readingDiagId = diag.id);
+    try {
+      final ocrVal = await _readDistoMeasure(
+        imagePath,
+        targetLabel: 'diagonale ${diag.code}',
+        modelOverride: modelOverride,
+      );
+      if (ocrVal == null || !mounted) return;
+      final latestRoom = _findLatestRoom(room.id) ?? room;
+      final updatedDiags = latestRoom.diagonals
+          .map((d) => d.id == diag.id ? d.copyWith(lengthM: ocrVal) : d)
+          .toList();
+      _updateRoom(latestRoom.copyWith(
+        diagonals: updatedDiags,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ));
+    } finally {
+      if (mounted && _readingDiagId == diag.id) {
+        setState(() => _readingDiagId = null);
+      }
+    }
+  }
+
+  Future<void> _pickDiagonalPhoto(
+    InternalRoom room,
+    RoomDiagonal diag, {
+    ImageSource? sourceOverride,
+  }) async {
     if (widget.isClosed) return;
-    final picked = await _picker.pickImage(source: _pickerSrc, imageQuality: 85);
+    final modelLabel = widget.distoModel == DistoModel.d5 ? 'D5' : 'Classic';
+    ImageSource? src = sourceOverride;
+    if (src == null) {
+      final existingPath = diag.screenImgPath;
+      final hasExisting = existingPath != null &&
+          existingPath.isNotEmpty &&
+          File(existingPath).existsSync();
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  'OCR Disto $modelLabel · Diagonale ${diag.code}',
+                  style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w800),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined,
+                    color: Color(0xFFE30613)),
+                title: Text('Scatta foto display Disto $modelLabel'),
+                onTap: () => Navigator.of(ctx).pop('CAMERA'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined,
+                    color: Color(0xFFE30613)),
+                title: Text('Scegli foto da galleria (OCR $modelLabel)'),
+                onTap: () => Navigator.of(ctx).pop('GALLERY'),
+              ),
+              if (hasExisting)
+                ListTile(
+                  leading: const Icon(Icons.refresh,
+                      color: Color(0xFF0284C7)),
+                  title: Text('Rileggi foto attuale con $modelLabel'),
+                  onTap: () => Navigator.of(ctx).pop('REREAD'),
+                ),
+              if (hasExisting)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline,
+                      color: Color(0xFFDC2626)),
+                  title: const Text(
+                    'Rimuovi foto',
+                    style: TextStyle(color: Color(0xFFDC2626)),
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('REMOVE'),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      );
+      if (action == null || !mounted) return;
+      if (action == 'REREAD' && hasExisting) {
+        await _runDiagonalOcr(room, diag, existingPath);
+        return;
+      }
+      if (action == 'REMOVE') {
+        final latestRoom = _findLatestRoom(room.id) ?? room;
+        final nextDiags = latestRoom.diagonals
+            .map((d) =>
+                d.id == diag.id ? d.copyWith(clearScreenImgPath: true) : d)
+            .toList();
+        _updateRoom(latestRoom.copyWith(
+          diagonals: nextDiags,
+          updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+        ));
+        return;
+      }
+      src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
+    }
+
+    final picked = await _picker.pickImage(source: src, imageQuality: 88);
     if (picked == null || !mounted) return;
     final nextDiags = room.diagonals
         .map((d) =>
@@ -152,6 +450,8 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       diagonals: nextDiags,
       updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
     ));
+
+    await _runDiagonalOcr(room, diag, picked.path);
   }
 
   Future<void> _addFloorDialog(List<InternalFloor> floors) async {
@@ -407,11 +707,10 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                   backgroundColor: const Color(0xFFE30613)),
               onPressed: () {
                 if (fromId == toId) return;
-                final fromRoom = rooms.firstWhere((r) => r.id == fromId);
                 Navigator.of(ctx).pop(
                   RoomPassage(
                     id: makeInternalId('pass'),
-                    floorId: fromRoom.floorId,
+                    floorId: activeFloor.id,
                     fromRoomId: fromId,
                     toRoomId: toId,
                     openingLabel: labelCtrl.text.trim().isEmpty
@@ -419,7 +718,8 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                         : labelCtrl.text.trim(),
                     wallThicknessM: thickCtrl.text.trim().isEmpty
                         ? '0.30'
-                        : thickCtrl.text.trim().replaceAll(',', '.'), timestampMillis: 0,
+                        : thickCtrl.text.trim().replaceAll(',', '.'),
+                    timestampMillis: DateTime.now().millisecondsSinceEpoch,
                   ),
                 );
               },
@@ -501,6 +801,43 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Rilievo interno',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  DistoModelToggle(
+                    selectedModel: widget.distoModel,
+                    disabled: widget.isClosed ||
+                        _isReadingWallOcr ||
+                        _readingDiagId != null,
+                    onChanged: (nextModel) {
+                      if (nextModel == widget.distoModel) return;
+                      widget.onDistoModelChanged?.call(nextModel);
+                      final wallImg = activeWall.totalScreenImgPath;
+                      if (wallImg != null && File(wallImg).existsSync()) {
+                        _runWallTotalOcr(
+                          activeRoom,
+                          activeWall,
+                          wallImg,
+                          modelOverride: nextModel,
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   const Icon(Icons.layers_outlined,
@@ -725,11 +1062,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             Expanded(
               child: _ModeChoiceCard(
                 active: activeRoom.sketchMode == 'PHOTO',
-                icon: Icons.photo_camera_outlined,
-                title: 'Foto vano smartphone',
+                icon: Icons.photo_library_outlined,
+                title: 'Foto / Planimetria vano',
                 subtitle: hasPhoto
-                    ? 'Foto caricata · Zoom e vertici'
-                    : 'Carica foto e piazza vertici',
+                    ? 'Pinch zoom, sposta e vertici'
+                    : 'Scatta o scegli da galleria',
                 hasDot: hasPhoto,
                 onTap: () {
                   if (activeRoom.sketchMode != 'PHOTO') {
@@ -768,6 +1105,8 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             widget.internalData.copyWith(activeWallId: wId),
           ),
           onPickPhoto: () => _pickRoomPhoto(activeRoom),
+          onPickPhotoWithSource: (src) =>
+              _pickRoomPhoto(activeRoom, sourceOverride: src),
           onUpdatePhotoTransform: (tf) => _updateRoom(
             activeRoom.copyWith(
               photoZoom: tf.zoom,
@@ -776,7 +1115,12 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             ),
           ),
           onClearPhoto: () => _updateRoom(
-            activeRoom.copyWith(clearSketchPhotoPath: true),
+            activeRoom.copyWith(
+              clearSketchPhotoPath: true,
+              photoZoom: 1.0,
+              photoPanX: 0.0,
+              photoPanY: 0.0,
+            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -922,12 +1266,25 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           horizontal: 10, vertical: 12),
                       minimumSize: Size.zero,
                     ),
-                    onPressed: widget.isClosed
+                    onPressed: widget.isClosed || _isReadingWallOcr
                         ? null
                         : () => _pickWallTotalPhoto(activeRoom, activeWall),
-                    icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                    icon: _isReadingWallOcr
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.camera_alt_outlined, size: 16),
                     label: Text(
-                      widget.distoModel == DistoModel.d5 ? 'D5' : 'DISTO',
+                      _isReadingWallOcr
+                          ? 'OCR…'
+                          : (widget.distoModel == DistoModel.d5
+                              ? 'D5'
+                              : 'Classic'),
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
@@ -953,9 +1310,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Parziali & Aperture (${activeWall.segments.length})',
+                          'Verifica misure parziali (opzionale)',
                           style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF475569)),
                         ),
                       ),
                       if (wallEval.deltaMm != null)
@@ -1004,7 +1363,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           ? null
                           : () {
                               final nextSegs =
-                                  buildPresetSegments(WallChainPreset.cieca);
+                                  buildPresetSegments(WallChainPreset.blind);
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
                                       ? w.copyWith(segments: nextSegs)
@@ -1020,7 +1379,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           ? null
                           : () {
                               final nextSegs = buildPresetSegments(
-                                  WallChainPreset.oneApertura);
+                                  WallChainPreset.oneOpening);
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
                                       ? w.copyWith(segments: nextSegs)
@@ -1036,7 +1395,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           ? null
                           : () {
                               final nextSegs = buildPresetSegments(
-                                  WallChainPreset.twoAperture);
+                                  WallChainPreset.twoOpenings5Measures);
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
                                       ? w.copyWith(segments: nextSegs)
@@ -1119,10 +1478,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                               final nextSegs = [
                                 ...activeWall.segments,
                                 createSegment(
-                                    WallSegmentKind.muro,
-                                    activeWall.segments.length,
-                                    OpeningType.muro,
-                                    'Spalla ${activeWall.segments.length + 1}'),
+                                  WallSegmentKind.muro,
+                                  activeWall.segments.length + 1,
+                                  OpeningType.finestra,
+                                  'Spalla ${activeWall.segments.length + 1}',
+                                ),
                               ];
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
@@ -1141,10 +1501,12 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           : () {
                               final nextSegs = [
                                 ...activeWall.segments,
-                                createSegment(WallSegmentKind.apertura,
-                                    activeWall.segments.length,
-                                    OpeningType.finestra,
-                                    'Finestra'),
+                                createSegment(
+                                  WallSegmentKind.apertura,
+                                  activeWall.segments.length + 1,
+                                  OpeningType.finestra,
+                                  'Finestra',
+                                ),
                               ];
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
@@ -1163,10 +1525,12 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                           : () {
                               final nextSegs = [
                                 ...activeWall.segments,
-                                createSegment(WallSegmentKind.apertura,
-                                activeWall.segments.length,
-                                OpeningType.porta,
-                                'Porta'),
+                                createSegment(
+                                  WallSegmentKind.apertura,
+                                  activeWall.segments.length + 1,
+                                  OpeningType.porta,
+                                  'Porta',
+                                ),
                               ];
                               final nextWalls = activeRoom.walls
                                   .map((w) => w.id == activeWall.id
@@ -1223,63 +1587,88 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
               const SizedBox(height: 8),
 
               // Diagnostic badge
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: (solved.squarenessStatus == SquarenessStatus.squared
-                          ? const Color(0xFF16A34A)
-                          : const Color(0xFFD97706))
-                      .withAlpha(20),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: (solved.squarenessStatus == SquarenessStatus.squared
-                            ? const Color(0xFF16A34A)
-                            : const Color(0xFFD97706))
-                        .withAlpha(90),
+              Builder(builder: (context) {
+                final isOk =
+                    solved.squarenessStatus == RoomSquarenessStatus.squared ||
+                        solved.squarenessStatus ==
+                            RoomSquarenessStatus.triangular ||
+                        solved.squarenessStatus ==
+                            RoomSquarenessStatus.singleDiagonalOk ||
+                        solved.squarenessStatus ==
+                            RoomSquarenessStatus.complexRigid;
+                final badgeColor = isOk
+                    ? const Color(0xFF16A34A)
+                    : const Color(0xFFD97706);
+                final dijkstraSuffix =
+                    solved.usedDijkstraOrdering ? ' + Dijkstra' : '';
+                final solverLabel = switch (solved.solverMethod) {
+                  PolygonSolverMethod.leastSquares =>
+                    'Minimi Quadrati$dijkstraSuffix (${solved.solverConstraintsCount} vincoli · ${solved.solverIterations} iter.)'
+                        '${solved.solverRmsErrorMm != null ? " · RMS ${solved.solverRmsErrorMm!.toStringAsFixed(1)} mm" : ""}'
+                        '${solved.solverMaxErrorMm != null ? " · Max ${solved.solverMaxErrorMm!.toStringAsFixed(1)} mm" : ""}',
+                  PolygonSolverMethod.triangulation =>
+                    'Triangolazione$dijkstraSuffix (non iperdeterminata)',
+                  PolygonSolverMethod.estimated =>
+                    'Stima da lati/schizzo',
+                };
+                return Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withAlpha(20),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: badgeColor.withAlpha(90),
+                    ),
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          solved.squarenessStatus == SquarenessStatus.squared
-                              ? Icons.check_circle
-                              : Icons.warning_amber_rounded,
-                          size: 17,
-                          color: solved.squarenessStatus ==
-                                  SquarenessStatus.squared
-                              ? const Color(0xFF16A34A)
-                              : const Color(0xFFD97706),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            solved.squarenessTitle,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            isOk
+                                ? Icons.check_circle
+                                : Icons.warning_amber_rounded,
+                            size: 17,
+                            color: badgeColor,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              solved.squarenessTitle,
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          Text(
+                            '${solved.areaSqm.toStringAsFixed(2)} m²',
                             style: const TextStyle(
-                                fontSize: 12.5, fontWeight: FontWeight.w800),
+                              fontFamily: 'monospace',
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFE30613),
+                            ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        solved.squarenessDetail,
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Metodo: $solverLabel',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF475569),
+                          fontWeight: FontWeight.w600,
                         ),
-                        Text(
-                          '${solved.areaSqm.toStringAsFixed(2)} m²',
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFFE30613),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      solved.squarenessDetail,
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
               const SizedBox(height: 8),
 
               if (activeRoom.diagonals.isNotEmpty)
@@ -1296,8 +1685,19 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                       ),
                       initialValue: d.lengthM,
                       screenImgPath: d.screenImgPath,
+                      distoModel: widget.distoModel,
+                      isReadingOcr: _readingDiagId == d.id,
                       isClosed: widget.isClosed,
                       onPickPhoto: () => _pickDiagonalPhoto(activeRoom, d),
+                      onRereadOcr: (d.screenImgPath != null &&
+                              d.screenImgPath!.isNotEmpty &&
+                              File(d.screenImgPath!).existsSync())
+                          ? () => _runDiagonalOcr(
+                                activeRoom,
+                                d,
+                                d.screenImgPath!,
+                              )
+                          : null,
                       onChanged: (val) {
                         final clean = sanitizeDistoMeasureInput(val);
                         final nextDiags = activeRoom.diagonals
@@ -1329,10 +1729,12 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                     ),
                   );
                 },
-                icon: const Icon(Icons.straighten,
-                    size: 17, color: Color(0xFFE30613)),
+                icon: const Icon(Icons.architecture,
+                    size: 18, color: Color(0xFFE30613)),
                 label: const Text(
-                    'Disegno in scala (Spessori, Porte & Finestre)'),
+                  'Pianta: Porte, Finestre & Spessori',
+                  textAlign: TextAlign.center,
+                ),
               ),
             ],
           ),
@@ -1383,13 +1785,19 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                 else
                   ...widget.internalData.passages.map((p) {
                     final fromName = widget.internalData.rooms
-                            .where((r) => r.id == p.fromRoomId)
-                            .firstOrNull
+                            .cast<InternalRoom?>()
+                            .firstWhere(
+                              (r) => r?.id == p.fromRoomId,
+                              orElse: () => null,
+                            )
                             ?.name ??
                         p.fromRoomId;
                     final toName = widget.internalData.rooms
-                            .where((r) => r.id == p.toRoomId)
-                            .firstOrNull
+                            .cast<InternalRoom?>()
+                            .firstWhere(
+                              (r) => r?.id == p.toRoomId,
+                              orElse: () => null,
+                            )
                             ?.name ??
                         p.toRoomId;
                     return ListTile(
@@ -1479,6 +1887,27 @@ class _SegmentEditorCardState extends State<_SegmentEditorCard> {
     _lenCtrl = TextEditingController(text: widget.segment.lengthM);
     _hCtrl = TextEditingController(text: widget.segment.openingHeightM);
     _hpCtrl = TextEditingController(text: widget.segment.sillHeightM);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SegmentEditorCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.segment.lengthM != widget.segment.lengthM &&
+        _lenCtrl.text != widget.segment.lengthM) {
+      _lenCtrl.value = TextEditingValue(
+        text: widget.segment.lengthM,
+        selection:
+            TextSelection.collapsed(offset: widget.segment.lengthM.length),
+      );
+    }
+    if (oldWidget.segment.label != widget.segment.label &&
+        _labelCtrl.text != widget.segment.label) {
+      _labelCtrl.value = TextEditingValue(
+        text: widget.segment.label,
+        selection:
+            TextSelection.collapsed(offset: widget.segment.label.length),
+      );
+    }
   }
 
   @override
@@ -1655,8 +2084,11 @@ class _DiagonalInputRow extends StatefulWidget {
   final String label;
   final String initialValue;
   final String? screenImgPath;
+  final DistoModel distoModel;
+  final bool isReadingOcr;
   final bool isClosed;
   final VoidCallback onPickPhoto;
+  final VoidCallback? onRereadOcr;
   final ValueChanged<String> onChanged;
 
   const _DiagonalInputRow({
@@ -1664,8 +2096,11 @@ class _DiagonalInputRow extends StatefulWidget {
     required this.label,
     required this.initialValue,
     required this.screenImgPath,
+    required this.distoModel,
+    required this.isReadingOcr,
     required this.isClosed,
     required this.onPickPhoto,
+    this.onRereadOcr,
     required this.onChanged,
   });
 
@@ -1683,6 +2118,18 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
   }
 
   @override
+  void didUpdateWidget(covariant _DiagonalInputRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue &&
+        _ctrl.text != widget.initialValue) {
+      _ctrl.value = TextEditingValue(
+        text: widget.initialValue,
+        selection: TextSelection.collapsed(offset: widget.initialValue.length),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     _ctrl.dispose();
     super.dispose();
@@ -1693,6 +2140,7 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
     final hasImg = widget.screenImgPath != null &&
         widget.screenImgPath!.isNotEmpty &&
         File(widget.screenImgPath!).existsSync();
+    final modelLabel = widget.distoModel == DistoModel.d5 ? 'D5' : 'Classic';
 
     return Row(
       children: [
@@ -1702,9 +2150,14 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
             enabled: !widget.isClosed,
             keyboardType:
                 const TextInputType.numberWithOptions(decimal: true),
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.w700,
+            ),
             decoration: InputDecoration(
               labelText: '${widget.label} (m)',
-              hintText: 'Misura diagonale',
+              hintText: '0.000',
+              suffixText: 'm',
               isDense: true,
               border: const OutlineInputBorder(),
             ),
@@ -1723,19 +2176,47 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
               borderRadius: BorderRadius.circular(8),
               child: Image.file(
                 File(widget.screenImgPath!),
-                width: 36,
-                height: 36,
+                width: 38,
+                height: 38,
                 fit: BoxFit.cover,
               ),
             ),
           ),
+          if (widget.onRereadOcr != null)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: (widget.isClosed || widget.isReadingOcr)
+                  ? null
+                  : widget.onRereadOcr,
+              icon: const Icon(Icons.refresh,
+                  size: 18, color: Color(0xFF0284C7)),
+              tooltip: 'Rileggi OCR con $modelLabel',
+            ),
         ],
         const SizedBox(width: 6),
-        IconButton(
-          onPressed: widget.isClosed ? null : widget.onPickPhoto,
-          icon: const Icon(Icons.camera_alt_outlined,
-              size: 18, color: Color(0xFFE30613)),
-          tooltip: 'Foto schermo diagonale',
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFFE30613),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+            minimumSize: Size.zero,
+          ),
+          onPressed: (widget.isClosed || widget.isReadingOcr)
+              ? null
+              : widget.onPickPhoto,
+          icon: widget.isReadingOcr
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.camera_alt_outlined, size: 16),
+          label: Text(
+            widget.isReadingOcr ? 'OCR…' : modelLabel,
+            style: const TextStyle(fontSize: 12),
+          ),
         ),
       ],
     );
@@ -1837,11 +2318,4 @@ class _ModeChoiceCard extends StatelessWidget {
       ),
     );
   }
-}
-
-enum SquarenessStatus {
-  squared,
-  slightlySkewed,
-  skewed,
-  unknown,
 }

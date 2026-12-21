@@ -35,6 +35,20 @@ class _FloorRoomGeom {
   });
 }
 
+class _SnapResult {
+  final double adjX;
+  final double adjY;
+  final ({Point2D pt, String label})? indicator;
+  final ({Point2D a, Point2D b})? guide;
+
+  const _SnapResult({
+    this.adjX = 0,
+    this.adjY = 0,
+    this.indicator,
+    this.guide,
+  });
+}
+
 class FloorPlanAssemblyPane extends StatefulWidget {
   final InternalSurveyData internalData;
   final bool isDarkTheme;
@@ -60,14 +74,34 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
   bool _showUnderlay = false;
   bool _moveWholeFloor = false;
   bool _snapEnabled = true;
+  bool _showWallLengths = true;
+  bool _quoteToolActive = false;
+  bool _canvasExpanded = false;
+  double _gridStepM = 0.10;
   double _zoom = 1.0;
   Offset _panOffset = Offset.zero;
 
+  // Gesture state (frozen viewport transform during room drag to prevent jumpiness)
   String? _draggingRoomId;
+  RoomPlanPlacement? _dragStartPlacement;
+  Offset? _dragStartFocal;
+  double _dragStartZoom = 1.0;
+  Offset _dragStartPanOffset = Offset.zero;
+  ({double scale, double offsetX, double offsetY})? _dragStartTf;
   bool _isDraggingFloor = false;
-  Offset? _lastPointerPos;
+  bool _isPinching = false;
+
+  // Snap visuals
   ({Point2D pt, String label})? _snapIndicator;
   ({Point2D a, Point2D b})? _collinearGuide;
+
+  // Quote placement state (supports both 2-tap and drag)
+  Point2D? _quoteStartWorld;
+  Point2D? _quoteDragOrigin;
+  Point2D? _quotePreviewWorld;
+  bool _quoteDragged = false;
+
+  static const _gridSteps = <double>[0.05, 0.10, 0.25, 0.50];
 
   Point2D _rotatePoint(
     Point2D pt,
@@ -154,6 +188,31 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     );
   }
 
+  ({double width, double height}) _estimateRoomSize(InternalRoom room) {
+    final solved = solveRoomPolygon(room);
+    final thicknesses = room.walls
+        .map((w) =>
+            parseNumericMeasureM(w.thicknessM) ??
+            double.parse(defaultWallThicknessM))
+        .toList();
+    final frames = computeOutwardEdgeFrames(solved.vertices, thicknesses);
+    if (frames.isEmpty) return (width: 4.0, height: 3.5);
+    double minX = double.infinity, maxX = double.negativeInfinity;
+    double minY = double.infinity, maxY = double.negativeInfinity;
+    for (final f in frames) {
+      for (final p in [f.outerA, f.outerB]) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+    return (
+      width: math.max(1.5, maxX - minX),
+      height: math.max(1.5, maxY - minY),
+    );
+  }
+
   List<InternalFloor> get _sortedFloors {
     final copy = [...widget.internalData.floors];
     copy.sort((a, b) => a.orderIndex.compareTo(b.orderIndex));
@@ -175,10 +234,13 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     return floors[idx - 1];
   }
 
+  List<FloorPlanQuote> get _floorQuotes => widget.internalData.quotes
+      .where((q) => q.floorId == _activeFloor.id)
+      .toList();
+
   void _addFloor() {
     final floors = _sortedFloors;
-    final nextOrder =
-        floors.isEmpty ? 0 : floors.last.orderIndex + 1;
+    final nextOrder = floors.isEmpty ? 0 : floors.last.orderIndex + 1;
     final newFloor = createEmptyFloor(nextOrder);
     final newRoom = createEmptyRoom(newFloor.id, 1);
     widget.onChangeInternalData(
@@ -190,6 +252,88 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         activeWallId: newRoom.walls.first.id,
       ),
     );
+    setState(() {
+      _selectedRoomId = null;
+      _quoteStartWorld = null;
+      _quotePreviewWorld = null;
+    });
+  }
+
+  Future<void> _addRoomAndPlace() async {
+    if (widget.isClosed) return;
+    final floor = _activeFloor;
+    final floorRooms =
+        widget.internalData.rooms.where((r) => r.floorId == floor.id).toList();
+    final ctrl = TextEditingController(text: 'Vano ${floorRooms.length + 1}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Nuovo vano in ${floor.name}'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Nome vano',
+            hintText: 'es. Soggiorno, Cucina, Bagno',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style:
+                FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('Crea e inserisci'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final placed = floorRooms
+        .where((r) => r.planPlacement?.isPlaced == true)
+        .map((r) => _buildRoomGeom(r, r.planPlacement!))
+        .toList();
+    double startX = 0.0;
+    double startY = 0.0;
+    if (placed.isNotEmpty) {
+      double maxX = double.negativeInfinity;
+      double sumY = 0.0;
+      for (final g in placed) {
+        sumY += g.center.y;
+        for (final p in g.outerCorners) {
+          if (p.x > maxX) maxX = p.x;
+        }
+      }
+      startX = maxX + 2.4;
+      startY = sumY / placed.length;
+    }
+    final newRoom = createEmptyRoom(floor.id, floorRooms.length + 1).copyWith(
+      name: name.trim(),
+      planPlacement: RoomPlanPlacement(
+        xM: _snapVal(startX, _gridStepM),
+        yM: _snapVal(startY, _gridStepM),
+        rotationDeg: 0.0,
+        isPlaced: true,
+      ),
+    );
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        rooms: [...widget.internalData.rooms, newRoom],
+        activeRoomId: newRoom.id,
+        activeWallId: newRoom.walls.first.id,
+      ),
+    );
+    setState(() {
+      _selectedRoomId = newRoom.id;
+      _quoteToolActive = false;
+      _quoteStartWorld = null;
+      _quotePreviewWorld = null;
+    });
   }
 
   Future<void> _renameFloor() async {
@@ -213,7 +357,8 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             child: const Text('Annulla'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            style:
+                FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
             onPressed: () => Navigator.of(ctx).pop(ctrl.text),
             child: const Text('Salva'),
           ),
@@ -233,18 +378,113 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     }
   }
 
+  double _snapVal(double v, double step) =>
+      step > 0 ? (v / step).roundToDouble() * step : v;
+
+  void _insertAllRoomsOnFloor() {
+    if (widget.isClosed) return;
+    final floorRooms = widget.internalData.rooms
+        .where((r) => r.floorId == _activeFloor.id)
+        .toList();
+    final alreadyPlaced = floorRooms
+        .where((r) => r.planPlacement?.isPlaced == true)
+        .map((r) => _buildRoomGeom(r, r.planPlacement!))
+        .toList();
+    final unplaced =
+        floorRooms.where((r) => r.planPlacement?.isPlaced != true).toList();
+    if (unplaced.isEmpty) return;
+
+    double cursorX = 0.0;
+    double cursorY = 0.0;
+    if (alreadyPlaced.isNotEmpty) {
+      double maxX = double.negativeInfinity;
+      double minY = double.infinity;
+      for (final g in alreadyPlaced) {
+        for (final p in g.outerCorners) {
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+        }
+      }
+      cursorX = maxX + 0.8;
+      cursorY = minY;
+    }
+
+    const perRow = 3;
+    const gap = 0.45;
+    double rowMaxH = 0.0;
+    final placements = <String, RoomPlanPlacement>{};
+    final rowStartX = cursorX;
+
+    for (int i = 0; i < unplaced.length; i++) {
+      final r = unplaced[i];
+      final sz = _estimateRoomSize(r);
+      final cx = _snapVal(cursorX + sz.width / 2.0, _gridStepM);
+      final cy = _snapVal(cursorY + sz.height / 2.0, _gridStepM);
+      placements[r.id] = RoomPlanPlacement(
+        xM: cx,
+        yM: cy,
+        rotationDeg: r.planPlacement?.rotationDeg ?? 0.0,
+        isPlaced: true,
+      );
+      cursorX += sz.width + gap;
+      if (sz.height > rowMaxH) rowMaxH = sz.height;
+      if ((i + 1) % perRow == 0) {
+        cursorX = rowStartX;
+        cursorY += rowMaxH + gap;
+        rowMaxH = 0.0;
+      }
+    }
+
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        rooms: widget.internalData.rooms.map((r) {
+          final pl = placements[r.id];
+          return pl != null ? r.copyWith(planPlacement: pl) : r;
+        }).toList(),
+      ),
+    );
+    setState(() {
+      _selectedRoomId = unplaced.first.id;
+      _quoteToolActive = false;
+      _zoom = 1.0;
+      _panOffset = Offset.zero;
+    });
+  }
+
   void _placeOrSelectRoom(InternalRoom room) {
     if (room.planPlacement?.isPlaced == true) {
-      setState(() => _selectedRoomId = room.id);
+      setState(() {
+        _selectedRoomId = room.id;
+        _quoteToolActive = false;
+        _quoteStartWorld = null;
+        _quotePreviewWorld = null;
+      });
       return;
     }
-    final placedCount = widget.internalData.rooms
+    if (widget.isClosed) return;
+    final existing = widget.internalData.rooms
         .where((r) =>
             r.floorId == _activeFloor.id && r.planPlacement?.isPlaced == true)
-        .length;
+        .map((r) => _buildRoomGeom(r, r.planPlacement!))
+        .toList();
+    final sz = _estimateRoomSize(room);
+    double x = sz.width / 2.0;
+    double y = sz.height / 2.0;
+    if (existing.isNotEmpty) {
+      double maxX = double.negativeInfinity;
+      double sumY = 0.0;
+      for (final g in existing) {
+        sumY += g.center.y;
+        for (final p in g.outerCorners) {
+          if (p.x > maxX) maxX = p.x;
+        }
+      }
+      x = maxX + sz.width / 2.0 + 0.5;
+      y = sumY / existing.length;
+    }
     final nextPlacement = RoomPlanPlacement(
-      xM: placedCount * 4.5,
-      yM: 0.0,
+      xM: _snapVal(x, _gridStepM),
+      yM: _snapVal(y, _gridStepM),
       rotationDeg: 0.0,
       isPlaced: true,
     );
@@ -256,14 +496,18 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             .toList(),
       ),
     );
-    setState(() => _selectedRoomId = room.id);
+    setState(() {
+      _selectedRoomId = room.id;
+      _quoteToolActive = false;
+      _quoteStartWorld = null;
+      _quotePreviewWorld = null;
+    });
   }
 
   void _rotateRoomBy(InternalRoom room, double deltaDeg) {
     final pl = room.planPlacement;
     if (pl == null) return;
     double raw = ((pl.rotationDeg + deltaDeg) % 360.0 + 360.0) % 360.0;
-    // Orthogonal snap within 3 degrees
     for (final ortho in [0.0, 90.0, 180.0, 270.0, 360.0]) {
       if ((raw - ortho).abs() < 3.0) {
         raw = ortho % 360.0;
@@ -321,6 +565,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     List<_FloorRoomGeom> geoms,
     Size size,
   ) {
+    if (_dragStartTf != null && (_draggingRoomId != null || _isDraggingFloor)) {
+      return _dragStartTf!;
+    }
     if (geoms.isEmpty) {
       return (
         scale: 35.0 * _zoom,
@@ -338,10 +585,27 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         if (p.y > maxY) maxY = p.y;
       }
     }
-    final spanW = math.max(2.0, maxX - minX);
-    final spanH = math.max(2.0, maxY - minY);
-    final fit = math.min((size.width - 70) / spanW, (size.height - 70) / spanH);
-    final scale = math.max(14.0, fit) * _zoom;
+    for (final q in _floorQuotes) {
+      if (q.x1M < minX) minX = q.x1M;
+      if (q.x1M > maxX) maxX = q.x1M;
+      if (q.y1M < minY) minY = q.y1M;
+      if (q.y1M > maxY) maxY = q.y1M;
+      if (q.x2M < minX) minX = q.x2M;
+      if (q.x2M > maxX) maxX = q.x2M;
+      if (q.y2M < minY) minY = q.y2M;
+      if (q.y2M > maxY) maxY = q.y2M;
+    }
+    if (!minX.isFinite || !minY.isFinite || !maxX.isFinite || !maxY.isFinite) {
+      return (
+        scale: 35.0 * _zoom,
+        offsetX: size.width / 2 + _panOffset.dx,
+        offsetY: size.height / 2 + _panOffset.dy,
+      );
+    }
+    final spanW = math.max(2.5, maxX - minX);
+    final spanH = math.max(2.5, maxY - minY);
+    final fit = math.min((size.width - 76) / spanW, (size.height - 76) / spanH);
+    final scale = math.max(12.0, fit) * _zoom;
     return (
       scale: scale,
       offsetX: size.width / 2 - ((minX + maxX) / 2) * scale + _panOffset.dx,
@@ -349,18 +613,441 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     );
   }
 
-  void _onPanUpdateCanvas(
-    DragUpdateDetails details,
-    List<_FloorRoomGeom> activeGeoms,
+  _SnapResult _computeRoomSnap(
+    _FloorRoomGeom movedGeom,
+    List<_FloorRoomGeom> others,
+    double scale,
+  ) {
+    if (!_snapEnabled) return const _SnapResult();
+    // Zoom-adaptive magnetic tolerance (~14px in world meters, clamped nicely)
+    final tol = (16.0 / math.max(10.0, scale)).clamp(0.08, 0.35);
+
+    // 1. Porta <-> Porta (shared partition thickness)
+    double bestDoor = tol;
+    _SnapResult? doorSnap;
+    for (final d1 in movedGeom.doorAnchors) {
+      for (final og in others) {
+        for (final d2 in og.doorAnchors) {
+          final dot = d1.outVec.x * d2.outVec.x + d1.outVec.y * d2.outVec.y;
+          if (dot < -0.85) {
+            final sharedT = math.max(d1.wallThicknessM, d2.wallThicknessM);
+            final targetPos = Point2D(
+              d2.midInner.x + d2.outVec.x * sharedT,
+              d2.midInner.y + d2.outVec.y * sharedT,
+            );
+            final dist = math.sqrt(math.pow(d1.midInner.x - targetPos.x, 2) +
+                math.pow(d1.midInner.y - targetPos.y, 2));
+            if (dist < bestDoor) {
+              bestDoor = dist;
+              doorSnap = _SnapResult(
+                adjX: targetPos.x - d1.midInner.x,
+                adjY: targetPos.y - d1.midInner.y,
+                indicator: (pt: targetPos, label: 'Porta ↔ Porta'),
+              );
+            }
+          }
+        }
+      }
+    }
+    if (doorSnap != null) return doorSnap;
+
+    // 2. Wall line overlap (outer<->outer or inner<->inner, collinear + endpoint slide snap)
+    double bestWall = tol;
+    _SnapResult? wallSnap;
+    for (final f1 in movedGeom.frames) {
+      for (final og in others) {
+        for (final f2 in og.frames) {
+          final cross = (f1.ux * f2.uy - f1.uy * f2.ux).abs();
+          if (cross > 0.08) continue; // ~4.5 degrees tolerance
+          final nx = -f2.uy;
+          final ny = f2.ux;
+
+          for (final pair in [
+            (
+              a1: f1.outerA,
+              b1: f1.outerB,
+              a2: f2.outerA,
+              b2: f2.outerB,
+              lbl: 'Linea esterna ↔ Muro'
+            ),
+            (
+              a1: f1.innerA,
+              b1: f1.innerB,
+              a2: f2.innerA,
+              b2: f2.innerB,
+              lbl: 'Linea interna ↔ Muro'
+            ),
+          ]) {
+            final perp = (pair.a1.x - pair.a2.x) * nx +
+                (pair.a1.y - pair.a2.y) * ny;
+            if (perp.abs() > bestWall) continue;
+
+            // Check overlap/proximity along tangent axis of f2
+            final t1a = (pair.a1.x - pair.a2.x) * f2.ux +
+                (pair.a1.y - pair.a2.y) * f2.uy;
+            final t1b = (pair.b1.x - pair.a2.x) * f2.ux +
+                (pair.b1.y - pair.a2.y) * f2.uy;
+            final min1 = math.min(t1a, t1b);
+            final max1 = math.max(t1a, t1b);
+            final len2 = f2.lengthM;
+            final closeAlong = max1 >= -tol && min1 <= len2 + tol;
+            if (!closeAlong) continue;
+
+            // Tangent slide snap for corner-to-corner flush alignment along the overlapped wall
+            double slideT = 0.0;
+            double bestSlide = tol * 0.9;
+            for (final v1 in [t1a, t1b]) {
+              for (final v2 in [0.0, len2]) {
+                final diff = v2 - v1;
+                if (diff.abs() < bestSlide) {
+                  bestSlide = diff.abs();
+                  slideT = diff;
+                }
+              }
+            }
+
+            final adjX = -perp * nx + slideT * f2.ux;
+            final adjY = -perp * ny + slideT * f2.uy;
+            final snappedA = Point2D(pair.a1.x + adjX, pair.a1.y + adjY);
+            final snappedB = Point2D(pair.b1.x + adjX, pair.b1.y + adjY);
+            final guideMid = Point2D(
+              (snappedA.x + snappedB.x) / 2.0,
+              (snappedA.y + snappedB.y) / 2.0,
+            );
+            bestWall = perp.abs();
+            wallSnap = _SnapResult(
+              adjX: adjX,
+              adjY: adjY,
+              guide: (a: snappedA, b: snappedB),
+              indicator: (
+                pt: guideMid,
+                label: slideT.abs() > 1e-4
+                    ? '${pair.lbl} + spigolo'
+                    : pair.lbl
+              ),
+            );
+          }
+        }
+      }
+    }
+    if (wallSnap != null) return wallSnap;
+
+    // 3. Corner <-> Corner (outer or inner)
+    double bestCorner = tol;
+    _SnapResult? cornerSnap;
+    for (final og in others) {
+      for (final c1 in [...movedGeom.outerCorners, ...movedGeom.innerVerts]) {
+        for (final c2 in [...og.outerCorners, ...og.innerVerts]) {
+          final dist =
+              math.sqrt(math.pow(c1.x - c2.x, 2) + math.pow(c1.y - c2.y, 2));
+          if (dist < bestCorner) {
+            bestCorner = dist;
+            cornerSnap = _SnapResult(
+              adjX: c2.x - c1.x,
+              adjY: c2.y - c1.y,
+              indicator: (pt: c2, label: 'Spigolo ↔ Spigolo'),
+            );
+          }
+        }
+      }
+    }
+    if (cornerSnap != null) return cornerSnap;
+
+    // 4. Magnetic grid fallback (snap reference outer corner to active grid step)
+    if (movedGeom.outerCorners.isNotEmpty) {
+      final ref = movedGeom.outerCorners.first;
+      final gx = _snapVal(ref.x, _gridStepM);
+      final gy = _snapVal(ref.y, _gridStepM);
+      return _SnapResult(
+        adjX: gx - ref.x,
+        adjY: gy - ref.y,
+        indicator: (
+          pt: Point2D(gx, gy),
+          label: 'Griglia ${(_gridStepM * 100).round()} cm'
+        ),
+      );
+    }
+
+    return const _SnapResult();
+  }
+
+  ({Point2D pt, String? label}) _snapWorldPoint(
+    Point2D rawWorld,
+    List<_FloorRoomGeom> geoms,
+    double scale,
+  ) {
+    if (!_snapEnabled) return (pt: rawWorld, label: null);
+    final tol = (20.0 / math.max(10.0, scale)).clamp(0.10, 0.45);
+    double bestDist = tol;
+    Point2D? bestPt;
+    String? bestLbl;
+
+    for (final g in geoms) {
+      for (final c in g.outerCorners) {
+        final d = math.sqrt(
+            math.pow(rawWorld.x - c.x, 2) + math.pow(rawWorld.y - c.y, 2));
+        if (d < bestDist) {
+          bestDist = d;
+          bestPt = c;
+          bestLbl = 'Spigolo esterno';
+        }
+      }
+      for (final c in g.innerVerts) {
+        final d = math.sqrt(
+            math.pow(rawWorld.x - c.x, 2) + math.pow(rawWorld.y - c.y, 2));
+        if (d < bestDist) {
+          bestDist = d;
+          bestPt = c;
+          bestLbl = 'Spigolo interno';
+        }
+      }
+      for (final f in g.frames) {
+        final mid = Point2D(
+            (f.outerA.x + f.outerB.x) / 2.0, (f.outerA.y + f.outerB.y) / 2.0);
+        final d = math.sqrt(
+            math.pow(rawWorld.x - mid.x, 2) + math.pow(rawWorld.y - mid.y, 2));
+        if (d < bestDist) {
+          bestDist = d;
+          bestPt = mid;
+          bestLbl = 'Mezzeria muro';
+        }
+      }
+    }
+    if (bestPt != null) return (pt: bestPt, label: bestLbl);
+
+    final gx = _snapVal(rawWorld.x, _gridStepM);
+    final gy = _snapVal(rawWorld.y, _gridStepM);
+    return (
+      pt: Point2D(gx, gy),
+      label: 'Griglia ${(_gridStepM * 100).round()} cm'
+    );
+  }
+
+  void _commitQuote(Point2D p1, Point2D p2) {
+    final len = math.sqrt(math.pow(p2.x - p1.x, 2) + math.pow(p2.y - p1.y, 2));
+    if (len < 0.05) {
+      setState(() {
+        _quoteStartWorld = null;
+        _quotePreviewWorld = null;
+      });
+      return;
+    }
+    final newQuote = FloorPlanQuote(
+      id: makeInternalId('quote'),
+      floorId: _activeFloor.id,
+      x1M: p1.x,
+      y1M: p1.y,
+      x2M: p2.x,
+      y2M: p2.y,
+      timestampMillis: DateTime.now().millisecondsSinceEpoch,
+    );
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        quotes: [...widget.internalData.quotes, newQuote],
+      ),
+    );
+    setState(() {
+      _quoteStartWorld = null;
+      _quotePreviewWorld = null;
+      _snapIndicator = null;
+    });
+  }
+
+  Future<void> _editQuoteLabel(FloorPlanQuote q) async {
+    final ctrl = TextEditingController(text: q.labelOverride ?? '');
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Modifica quota'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Misura calcolata: ${q.distanceM.toStringAsFixed(3)} m',
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Testo personalizzato (opzionale)',
+                hintText: 'Lascia vuoto per mostrare la misura in m',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('DELETE'),
+            child: const Text('Elimina',
+                style: TextStyle(color: Color(0xFFDC2626))),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style:
+                FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            onPressed: () => Navigator.of(ctx).pop('SAVE'),
+            child: const Text('Salva'),
+          ),
+        ],
+      ),
+    );
+    final customText = ctrl.text.trim();
+    ctrl.dispose();
+    if (action == null || !mounted) return;
+    if (action == 'DELETE') {
+      widget.onChangeInternalData(
+        widget.internalData.copyWith(
+          quotes: widget.internalData.quotes.where((e) => e.id != q.id).toList(),
+        ),
+      );
+      return;
+    }
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        quotes: widget.internalData.quotes
+            .map((e) => e.id == q.id
+                ? (customText.isEmpty
+                    ? e.copyWith(clearLabelOverride: true)
+                    : e.copyWith(labelOverride: customText))
+                : e)
+            .toList(),
+      ),
+    );
+  }
+
+  InternalRoom? _findRoomById(String id) {
+    for (final r in widget.internalData.rooms) {
+      if (r.id == id) return r;
+    }
+    return null;
+  }
+
+  void _onScaleStart(
+    ScaleStartDetails details,
+    List<_FloorRoomGeom> placedGeoms,
     List<_FloorRoomGeom> underlayGeoms,
     ({double scale, double offsetX, double offsetY}) tf,
   ) {
-    if (_lastPointerPos == null) return;
-    final deltaPx = details.localPosition - _lastPointerPos!;
-    _lastPointerPos = details.localPosition;
-    final dxM = deltaPx.dx / tf.scale;
-    final dyM = deltaPx.dy / tf.scale;
+    _dragStartFocal = details.localFocalPoint;
+    _dragStartZoom = _zoom;
+    _dragStartPanOffset = _panOffset;
+    _dragStartTf = tf;
+    _isPinching = details.pointerCount >= 2;
+    _quoteDragged = false;
+    _quoteDragOrigin = null;
 
+    if (_isPinching) {
+      _draggingRoomId = null;
+      _isDraggingFloor = false;
+      return;
+    }
+
+    final rawWorld = Point2D(
+      (details.localFocalPoint.dx - tf.offsetX) / tf.scale,
+      (details.localFocalPoint.dy - tf.offsetY) / tf.scale,
+    );
+
+    if (_quoteToolActive && !widget.isClosed) {
+      final snapped =
+          _snapWorldPoint(rawWorld, [...placedGeoms, ...underlayGeoms], tf.scale);
+      _quoteDragOrigin = snapped.pt;
+      setState(() {
+        if (_quoteStartWorld != null) {
+          _quotePreviewWorld = snapped.pt;
+        }
+        _snapIndicator =
+            snapped.label != null ? (pt: snapped.pt, label: snapped.label!) : null;
+      });
+      return;
+    }
+
+    if (_moveWholeFloor && !widget.isClosed) {
+      setState(() => _isDraggingFloor = true);
+      return;
+    }
+
+    String? hitId;
+    for (final g in placedGeoms.reversed) {
+      if (_pointInPoly(rawWorld, g.outerCorners)) {
+        hitId = g.room.id;
+        break;
+      }
+    }
+    if (hitId != null && !widget.isClosed) {
+      final room = _findRoomById(hitId);
+      _dragStartPlacement = room?.planPlacement;
+      if (room == null) hitId = null;
+    } else {
+      _dragStartPlacement = null;
+    }
+    setState(() {
+      _draggingRoomId = hitId;
+      if (hitId != null) _selectedRoomId = hitId;
+    });
+  }
+
+  void _onScaleUpdate(
+    ScaleUpdateDetails details,
+    List<_FloorRoomGeom> placedGeoms,
+    List<_FloorRoomGeom> underlayGeoms,
+  ) {
+    final startTf = _dragStartTf;
+    if (startTf == null || _dragStartFocal == null) return;
+
+    // Two-finger pinch zoom + pan
+    if (details.pointerCount >= 2 || _isPinching) {
+      _isPinching = true;
+      final nextZoom = (_dragStartZoom * details.scale).clamp(0.3, 8.0).toDouble();
+      final deltaFocal = details.localFocalPoint - _dragStartFocal!;
+      setState(() {
+        _zoom = nextZoom;
+        _panOffset = _dragStartPanOffset + deltaFocal;
+        _draggingRoomId = null;
+        _isDraggingFloor = false;
+      });
+      return;
+    }
+
+    final deltaPx = details.localFocalPoint - _dragStartFocal!;
+    final dxM = deltaPx.dx / startTf.scale;
+    final dyM = deltaPx.dy / startTf.scale;
+
+    // Quote live drag preview
+    if (_quoteToolActive &&
+        !widget.isClosed &&
+        (_quoteStartWorld != null || _quoteDragOrigin != null)) {
+      if (deltaPx.distance > 12) {
+        _quoteDragged = true;
+        _quoteStartWorld ??= _quoteDragOrigin;
+      }
+      if (!_quoteDragged && _quoteStartWorld == null) return;
+      final rawWorld = Point2D(
+        (details.localFocalPoint.dx - startTf.offsetX) / startTf.scale,
+        (details.localFocalPoint.dy - startTf.offsetY) / startTf.scale,
+      );
+      final snapped = _snapWorldPoint(
+          rawWorld, [...placedGeoms, ...underlayGeoms], startTf.scale);
+      setState(() {
+        _quotePreviewWorld = snapped.pt;
+        _snapIndicator =
+            snapped.label != null ? (pt: snapped.pt, label: snapped.label!) : null;
+      });
+      return;
+    }
+
+    // Whole floor drag
     if (_isDraggingFloor && _moveWholeFloor && !widget.isClosed) {
       double snapDx = dxM;
       double snapDy = dyM;
@@ -368,17 +1055,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 
       if (_snapEnabled && underlayGeoms.isNotEmpty) {
         final candPts = <Point2D>[];
-        for (final g in activeGeoms) {
-          if (g.room.isStairwell) {
-            candPts.addAll(g.outerCorners);
-          }
+        for (final g in placedGeoms) {
+          if (g.room.isStairwell) candPts.addAll(g.outerCorners);
         }
         if (candPts.isEmpty) {
-          for (final g in activeGeoms) {
+          for (final g in placedGeoms) {
             candPts.addAll(g.outerCorners);
           }
         }
-
         final targetPts = <Point2D>[];
         for (final ug in underlayGeoms) {
           if (ug.room.isStairwell) targetPts.addAll(ug.outerCorners);
@@ -388,7 +1072,6 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             targetPts.addAll(ug.outerCorners);
           }
         }
-
         double bestDist = 0.25;
         for (final a in candPts) {
           final moved = Point2D(a.x + dxM, a.y + dyM);
@@ -404,7 +1087,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
           }
         }
       }
-
+      _dragStartFocal = details.localFocalPoint;
       setState(() {
         _snapIndicator = ind;
         _collinearGuide = null;
@@ -426,96 +1109,35 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       return;
     }
 
-    if (_draggingRoomId != null && !widget.isClosed) {
-      final movingRoom =
-          widget.internalData.rooms.firstWhere((r) => r.id == _draggingRoomId);
-      final pl = movingRoom.planPlacement!;
-      final nextPl = pl.copyWith(xM: pl.xM + dxM, yM: pl.yM + dyM);
-      final movedGeom = _buildRoomGeom(movingRoom, nextPl);
-      final others =
-          activeGeoms.where((g) => g.room.id != movingRoom.id).toList();
-
-      double adjX = 0;
-      double adjY = 0;
-      ({Point2D pt, String label})? ind;
-      ({Point2D a, Point2D b})? guide;
-      double bestSnap = 0.25;
-
-      // 1. Door center <-> Door center (shared partition thickness)
-      if (_snapEnabled) {
-        for (final d1 in movedGeom.doorAnchors) {
-          for (final og in others) {
-            for (final d2 in og.doorAnchors) {
-              final dot = d1.outVec.x * d2.outVec.x + d1.outVec.y * d2.outVec.y;
-              if (dot < -0.85) {
-                final sharedT =
-                    math.max(d1.wallThicknessM, d2.wallThicknessM);
-                final targetPos = Point2D(
-                  d2.midInner.x + d2.outVec.x * sharedT,
-                  d2.midInner.y + d2.outVec.y * sharedT,
-                );
-                final dist = math.sqrt(math.pow(d1.midInner.x - targetPos.x, 2) +
-                    math.pow(d1.midInner.y - targetPos.y, 2));
-                if (dist < bestSnap) {
-                  bestSnap = dist;
-                  adjX = targetPos.x - d1.midInner.x;
-                  adjY = targetPos.y - d1.midInner.y;
-                  ind = (pt: targetPos, label: 'Porta ↔ Porta');
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // 2. Outer corner <-> Outer corner
-      if (_snapEnabled && ind == null) {
-        for (final c1 in movedGeom.outerCorners) {
-          for (final og in others) {
-            for (final c2 in og.outerCorners) {
-              final dist = math.sqrt(
-                  math.pow(c1.x - c2.x, 2) + math.pow(c1.y - c2.y, 2));
-              if (dist < bestSnap) {
-                bestSnap = dist;
-                adjX = c2.x - c1.x;
-                adjY = c2.y - c1.y;
-                ind = (pt: c2, label: 'Spigolo ↔ Spigolo');
-              }
-            }
-          }
-        }
-      }
-
-      // 3. Collinear outer wall guide
-      for (final f1 in movedGeom.frames) {
-        for (final og in others) {
-          for (final f2 in og.frames) {
-            final cross = (f1.ux * f2.uy - f1.uy * f2.ux).abs();
-            if (cross < 0.05) {
-              final nx = -f2.uy;
-              final ny = f2.ux;
-              final perp = (f1.outerA.x - f2.outerA.x) * nx +
-                  (f1.outerA.y - f2.outerA.y) * ny;
-              if (perp.abs() < 0.12) {
-                guide = (a: f1.outerA, b: f2.outerB);
-              }
-            }
-          }
-        }
-      }
+    // Single room drag with absolute start placement (zero drift!) + magnetic snap
+    if (_draggingRoomId != null &&
+        _dragStartPlacement != null &&
+        !widget.isClosed) {
+      final movingRoom = _findRoomById(_draggingRoomId!);
+      if (movingRoom == null) return;
+      final candidatePl = _dragStartPlacement!.copyWith(
+        xM: _dragStartPlacement!.xM + dxM,
+        yM: _dragStartPlacement!.yM + dyM,
+      );
+      final movedGeom = _buildRoomGeom(movingRoom, candidatePl);
+      final others = [
+        ...placedGeoms.where((g) => g.room.id != movingRoom.id),
+        ...underlayGeoms,
+      ];
+      final snap = _computeRoomSnap(movedGeom, others, startTf.scale);
 
       setState(() {
-        _snapIndicator = ind;
-        _collinearGuide = guide;
+        _snapIndicator = snap.indicator;
+        _collinearGuide = snap.guide;
       });
       widget.onChangeInternalData(
         widget.internalData.copyWith(
           rooms: widget.internalData.rooms.map((r) {
             if (r.id == movingRoom.id) {
               return r.copyWith(
-                planPlacement: nextPl.copyWith(
-                  xM: nextPl.xM + adjX,
-                  yM: nextPl.yM + adjY,
+                planPlacement: candidatePl.copyWith(
+                  xM: candidatePl.xM + snap.adjX,
+                  yM: candidatePl.yM + snap.adjY,
                 ),
               );
             }
@@ -526,7 +1148,60 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       return;
     }
 
-    setState(() => _panOffset += deltaPx);
+    // Canvas pan
+    setState(() => _panOffset = _dragStartPanOffset + deltaPx);
+  }
+
+  void _onScaleEnd() {
+    if (_quoteToolActive &&
+        !widget.isClosed &&
+        _quoteDragged &&
+        _quoteStartWorld != null &&
+        _quotePreviewWorld != null) {
+      _commitQuote(_quoteStartWorld!, _quotePreviewWorld!);
+    }
+    setState(() {
+      _draggingRoomId = null;
+      _dragStartPlacement = null;
+      _dragStartFocal = null;
+      _dragStartTf = null;
+      _isDraggingFloor = false;
+      _isPinching = false;
+      _quoteDragOrigin = null;
+      _quoteDragged = false;
+      _collinearGuide = null;
+      if (!_quoteToolActive) _snapIndicator = null;
+    });
+  }
+
+  void _onCanvasTapUp(
+    TapUpDetails details,
+    List<_FloorRoomGeom> placedGeoms,
+    List<_FloorRoomGeom> underlayGeoms,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    if (!_quoteToolActive || widget.isClosed) return;
+    final rawWorld = Point2D(
+      (details.localPosition.dx - tf.offsetX) / tf.scale,
+      (details.localPosition.dy - tf.offsetY) / tf.scale,
+    );
+    final snapped = _snapWorldPoint(
+        rawWorld, [...placedGeoms, ...underlayGeoms], tf.scale);
+    if (_quoteStartWorld == null) {
+      setState(() {
+        _quoteStartWorld = snapped.pt;
+        _quotePreviewWorld = snapped.pt;
+        _snapIndicator =
+            snapped.label != null ? (pt: snapped.pt, label: snapped.label!) : null;
+      });
+    } else {
+      _commitQuote(_quoteStartWorld!, snapped.pt);
+    }
+  }
+
+  void _cycleGridStep() {
+    final idx = _gridSteps.indexOf(_gridStepM);
+    setState(() => _gridStepM = _gridSteps[(idx + 1) % _gridSteps.length]);
   }
 
   @override
@@ -542,6 +1217,8 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         .where((r) => r.planPlacement?.isPlaced == true)
         .map((r) => _buildRoomGeom(r, r.planPlacement!))
         .toList();
+    final unplacedCount =
+        floorRooms.where((r) => r.planPlacement?.isPlaced != true).length;
 
     final underlayGeoms = underlayFloor == null
         ? <_FloorRoomGeom>[]
@@ -556,11 +1233,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
           (r) => r?.id == _selectedRoomId,
           orElse: () => null,
         );
+    final quotes = _floorQuotes;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Top Floor Selector + Export DXF
+        // Top Floor Selector + Magnetic Controls + Quote Tool + Export DXF
         Card(
           margin: EdgeInsets.zero,
           child: Padding(
@@ -596,7 +1274,11 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                                   widget.internalData
                                       .copyWith(activeFloorId: id),
                                 );
-                                setState(() => _selectedRoomId = null);
+                                setState(() {
+                                  _selectedRoomId = null;
+                                  _quoteStartWorld = null;
+                                  _quotePreviewWorld = null;
+                                });
                               }
                             },
                           ),
@@ -617,34 +1299,71 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                 ),
                 const SizedBox(height: 8),
                 Wrap(
-                  spacing: 8,
+                  spacing: 6,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (_underlayFloor != null)
-                      FilterChip(
-                        label: Text('Mostra ${_underlayFloor!.name}'),
-                        selected: _showUnderlay,
-                        onSelected: (v) => setState(() => _showUnderlay = v),
-                      ),
                     FilterChip(
                       avatar: const Icon(Icons.bolt, size: 15),
                       label: const Text('Calamita'),
                       selected: _snapEnabled,
                       onSelected: (v) => setState(() => _snapEnabled = v),
                     ),
+                    ActionChip(
+                      avatar: const Icon(Icons.grid_4x4, size: 15),
+                      label: Text('Griglia ${(_gridStepM * 100).round()} cm'),
+                      onPressed: _cycleGridStep,
+                    ),
+                    FilterChip(
+                      avatar: Icon(
+                        Icons.straighten,
+                        size: 15,
+                        color: _quoteToolActive
+                            ? const Color(0xFFE30613)
+                            : null,
+                      ),
+                      label: const Text('Quota'),
+                      selected: _quoteToolActive,
+                      onSelected: widget.isClosed
+                          ? null
+                          : (v) => setState(() {
+                                _quoteToolActive = v;
+                                _moveWholeFloor = false;
+                                _quoteStartWorld = null;
+                                _quotePreviewWorld = null;
+                                _snapIndicator = null;
+                              }),
+                    ),
+                    FilterChip(
+                      label: const Text('Misure lati'),
+                      selected: _showWallLengths,
+                      onSelected: (v) => setState(() => _showWallLengths = v),
+                    ),
+                    if (_underlayFloor != null)
+                      FilterChip(
+                        label: Text('Sotto: ${_underlayFloor!.name}'),
+                        selected: _showUnderlay,
+                        onSelected: (v) => setState(() => _showUnderlay = v),
+                      ),
                     FilterChip(
                       avatar: const Icon(Icons.open_with, size: 15),
-                      label: const Text('Sposta intero piano'),
+                      label: const Text('Intero piano'),
                       selected: _moveWholeFloor,
-                      onSelected: (v) => setState(() => _moveWholeFloor = v),
+                      onSelected: (v) => setState(() {
+                        _moveWholeFloor = v;
+                        if (v) {
+                          _quoteToolActive = false;
+                          _quoteStartWorld = null;
+                          _quotePreviewWorld = null;
+                        }
+                      }),
                     ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFFE30613)),
                       onPressed: widget.onExportDxf,
                       icon: const Icon(Icons.download, size: 16),
-                      label: const Text('Esporta DXF'),
+                      label: const Text('DXF'),
                     ),
                   ],
                 ),
@@ -654,45 +1373,107 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         ),
         const SizedBox(height: 8),
 
-        // Room tray
+        // Room tray + Insert all + Add new room
         SizedBox(
           height: 40,
-          child: ListView.separated(
+          child: ListView(
             scrollDirection: Axis.horizontal,
-            itemCount: floorRooms.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 6),
-            itemBuilder: (_, idx) {
-              final r = floorRooms[idx];
-              final isPlaced = r.planPlacement?.isPlaced == true;
-              final isSel = r.id == _selectedRoomId;
-              return ActionChip(
-                avatar: Icon(
-                  isPlaced ? Icons.check_circle : Icons.add_box_outlined,
-                  size: 16,
-                  color: isSel
-                      ? Colors.white
-                      : (isPlaced
-                          ? const Color(0xFF16A34A)
-                          : const Color(0xFFE30613)),
-                ),
-                backgroundColor: isSel ? const Color(0xFFE30613) : null,
-                label: Text(
-                  r.isStairwell ? '${r.name} (Scale)' : r.name,
-                  style: TextStyle(
-                    color: isSel ? Colors.white : null,
-                    fontWeight: FontWeight.w600,
+            children: [
+              if (unplacedCount > 0 && !widget.isClosed) ...[
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
+                  onPressed: _insertAllRoomsOnFloor,
+                  icon: const Icon(Icons.playlist_add_check, size: 17),
+                  label: Text('Inserisci tutti ($unplacedCount)'),
                 ),
-                onPressed: () => _placeOrSelectRoom(r),
-              );
-            },
+                const SizedBox(width: 6),
+              ],
+              if (!widget.isClosed) ...[
+                ActionChip(
+                  avatar: const Icon(Icons.add_home_outlined,
+                      size: 16, color: Color(0xFFE30613)),
+                  label: const Text('+ Vano',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
+                  onPressed: _addRoomAndPlace,
+                ),
+                const SizedBox(width: 6),
+              ],
+              ...floorRooms.map((r) {
+                final isPlaced = r.planPlacement?.isPlaced == true;
+                final isSel = r.id == _selectedRoomId && !_quoteToolActive;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ActionChip(
+                    avatar: Icon(
+                      isPlaced ? Icons.check_circle : Icons.add_box_outlined,
+                      size: 16,
+                      color: isSel
+                          ? Colors.white
+                          : (isPlaced
+                              ? const Color(0xFF16A34A)
+                              : const Color(0xFFE30613)),
+                    ),
+                    backgroundColor: isSel ? const Color(0xFFE30613) : null,
+                    label: Text(
+                      r.isStairwell ? '${r.name} (Scale)' : r.name,
+                      style: TextStyle(
+                        color: isSel ? Colors.white : null,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: () => _placeOrSelectRoom(r),
+                  ),
+                );
+              }),
+            ],
           ),
         ),
         const SizedBox(height: 8),
 
+        // Contextual instruction banner for Quota mode
+        if (_quoteToolActive)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE30613).withAlpha(20),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE30613).withAlpha(90)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.straighten,
+                    size: 16, color: Color(0xFFE30613)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _quoteStartWorld == null
+                        ? 'Modalità Quota: tocca o trascina tra 2 punti (calamita su spigoli, mezzeria e griglia).'
+                        : 'Ora tocca il 2° punto per completare la quota.',
+                    style: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (_quoteStartWorld != null)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _quoteStartWorld = null;
+                      _quotePreviewWorld = null;
+                      _snapIndicator = null;
+                    }),
+                    child: const Text('Annulla'),
+                  ),
+              ],
+            ),
+          ),
+
         // Assembly CAD Canvas
-        SizedBox(
-          height: 360,
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          height: _canvasExpanded ? 520 : 360,
           child: LayoutBuilder(
             builder: (context, constraints) {
               final size = Size(constraints.maxWidth, constraints.maxHeight);
@@ -704,9 +1485,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                       : const Color(0xFFF8FAFC),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: widget.isDarkTheme
-                        ? const Color(0xFF3A342E)
-                        : const Color(0xFFD6D1C7),
+                    color: _quoteToolActive
+                        ? const Color(0xFFE30613)
+                        : (widget.isDarkTheme
+                            ? const Color(0xFF3A342E)
+                            : const Color(0xFFD6D1C7)),
+                    width: _quoteToolActive ? 1.8 : 1.0,
                   ),
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -714,49 +1498,68 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                   fit: StackFit.expand,
                   children: [
                     GestureDetector(
-                      onPanStart: (d) {
-                        _lastPointerPos = d.localPosition;
-                        if (_moveWholeFloor) {
-                          setState(() => _isDraggingFloor = true);
-                          return;
-                        }
-                        final world = Point2D(
-                          (d.localPosition.dx - tf.offsetX) / tf.scale,
-                          (d.localPosition.dy - tf.offsetY) / tf.scale,
-                        );
-                        String? hitId;
-                        for (final g in placedGeoms.reversed) {
-                          if (_pointInPoly(world, g.outerCorners)) {
-                            hitId = g.room.id;
-                            break;
-                          }
-                        }
-                        setState(() {
-                          _draggingRoomId = hitId;
-                          if (hitId != null) _selectedRoomId = hitId;
-                        });
-                      },
-                      onPanUpdate: (d) =>
-                          _onPanUpdateCanvas(d, placedGeoms, underlayGeoms, tf),
-                      onPanEnd: (_) => setState(() {
-                        _draggingRoomId = null;
-                        _isDraggingFloor = false;
-                        _lastPointerPos = null;
-                        _snapIndicator = null;
-                        _collinearGuide = null;
-                      }),
+                      onTapUp: (d) =>
+                          _onCanvasTapUp(d, placedGeoms, underlayGeoms, tf),
+                      onScaleStart: (d) =>
+                          _onScaleStart(d, placedGeoms, underlayGeoms, tf),
+                      onScaleUpdate: (d) =>
+                          _onScaleUpdate(d, placedGeoms, underlayGeoms),
+                      onScaleEnd: (_) => _onScaleEnd(),
                       child: CustomPaint(
                         painter: _FloorPlanPainter(
                           activeGeoms: placedGeoms,
                           underlayGeoms: underlayGeoms,
+                          quotes: quotes,
+                          quoteStart: _quoteStartWorld,
+                          quotePreview: _quotePreviewWorld,
                           selectedRoomId: _selectedRoomId,
                           tf: tf,
+                          gridStepM: _gridStepM,
+                          showWallLengths: _showWallLengths,
                           snapIndicator: _snapIndicator,
                           collinearGuide: _collinearGuide,
                         ),
                         child: const SizedBox.expand(),
                       ),
                     ),
+                    if (placedGeoms.isEmpty && underlayGeoms.isEmpty)
+                      Center(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 24),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: (widget.isDarkTheme
+                                    ? const Color(0xFF1E1B18)
+                                    : Colors.white)
+                                .withAlpha(235),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                                color: Theme.of(context).dividerColor),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.dashboard_customize_outlined,
+                                  size: 28, color: Color(0xFFE30613)),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Nessun vano ancora sulla planimetria',
+                                style: TextStyle(fontWeight: FontWeight.w800),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                unplacedCount > 0
+                                    ? 'Premi "Inserisci tutti" qui sopra oppure tocca un vano per accostarlo.'
+                                    : 'Premi "+ Vano" per aggiungere un vano a questo piano.',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Color(0xFF64748B)),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     Positioned(
                       right: 8,
                       top: 8,
@@ -764,14 +1567,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         children: [
                           _CanvasIconBtn(
                             icon: Icons.add,
-                            onTap: () => setState(
-                                () => _zoom = (_zoom * 1.25).clamp(0.3, 6.0).toDouble()),
+                            onTap: () => setState(() => _zoom =
+                                (_zoom * 1.25).clamp(0.3, 8.0).toDouble()),
                           ),
                           const SizedBox(height: 4),
                           _CanvasIconBtn(
                             icon: Icons.remove,
-                            onTap: () => setState(
-                                () => _zoom = (_zoom / 1.25).clamp(0.3, 6.0).toDouble()),
+                            onTap: () => setState(() => _zoom =
+                                (_zoom / 1.25).clamp(0.3, 8.0).toDouble()),
                           ),
                           const SizedBox(height: 4),
                           _CanvasIconBtn(
@@ -780,6 +1583,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                               _zoom = 1.0;
                               _panOffset = Offset.zero;
                             }),
+                          ),
+                          const SizedBox(height: 4),
+                          _CanvasIconBtn(
+                            icon: _canvasExpanded
+                                ? Icons.close_fullscreen
+                                : Icons.open_in_full,
+                            onTap: () => setState(
+                                () => _canvasExpanded = !_canvasExpanded),
                           ),
                         ],
                       ),
@@ -792,7 +1603,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF16A34A),
+                            color: _quoteToolActive
+                                ? const Color(0xFF0284C7)
+                                : const Color(0xFF16A34A),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
@@ -971,6 +1784,67 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
               ),
             ),
           ),
+
+        // Custom Floor Plan Quotes list
+        if (quotes.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Quote inserite',
+                        style: TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${quotes.length}',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: quotes.map((q) {
+                      return InputChip(
+                        avatar: const Icon(Icons.straighten,
+                            size: 14, color: Color(0xFF0284C7)),
+                        label: Text(
+                          q.displayText,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        onPressed:
+                            widget.isClosed ? null : () => _editQuoteLabel(q),
+                        onDeleted: widget.isClosed
+                            ? null
+                            : () => widget.onChangeInternalData(
+                                  widget.internalData.copyWith(
+                                    quotes: widget.internalData.quotes
+                                        .where((e) => e.id != q.id)
+                                        .toList(),
+                                  ),
+                                ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -982,7 +1856,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       final xi = poly[i].x, yi = poly[i].y;
       final xj = poly[j].x, yj = poly[j].y;
       final intersect = ((yi > p.y) != (yj > p.y)) &&
-          (p.x < (xj - xi) * (p.y - yi) / ((yj - yi) == 0 ? 1e-9 : (yj - yi)) + xi);
+          (p.x <
+              (xj - xi) * (p.y - yi) / ((yj - yi) == 0 ? 1e-9 : (yj - yi)) +
+                  xi);
       if (intersect) inside = !inside;
     }
     return inside;
@@ -992,53 +1868,69 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 class _FloorPlanPainter extends CustomPainter {
   final List<_FloorRoomGeom> activeGeoms;
   final List<_FloorRoomGeom> underlayGeoms;
+  final List<FloorPlanQuote> quotes;
+  final Point2D? quoteStart;
+  final Point2D? quotePreview;
   final String? selectedRoomId;
   final ({double scale, double offsetX, double offsetY}) tf;
+  final double gridStepM;
+  final bool showWallLengths;
   final ({Point2D pt, String label})? snapIndicator;
   final ({Point2D a, Point2D b})? collinearGuide;
 
   _FloorPlanPainter({
     required this.activeGeoms,
     required this.underlayGeoms,
+    required this.quotes,
+    required this.quoteStart,
+    required this.quotePreview,
     required this.selectedRoomId,
     required this.tf,
+    required this.gridStepM,
+    required this.showWallLengths,
     required this.snapIndicator,
     required this.collinearGuide,
   });
 
-  Offset _toPx(Point2D p) => Offset(p.x * tf.scale + tf.offsetX, p.y * tf.scale + tf.offsetY);
+  Offset _toPx(Point2D p) =>
+      Offset(p.x * tf.scale + tf.offsetX, p.y * tf.scale + tf.offsetY);
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Metric architectural background grid (0.5m minor, 1.0m major)
-    const stepM = 0.5;
+    // Adaptive metric background grid matching magnetic step
+    final minorStep =
+        (gridStepM * tf.scale >= 12.0) ? gridStepM : (gridStepM < 0.25 ? 0.5 : 1.0);
+    const majorStep = 1.0;
+
     final minorPaint = Paint()
       ..color = const Color(0xFF94A3B8).withAlpha(28)
-      ..strokeWidth = 0.65;
+      ..strokeWidth = 0.6;
     final majorPaint = Paint()
-      ..color = const Color(0xFF64748B).withAlpha(48)
-      ..strokeWidth = 1.0;
+      ..color = const Color(0xFF64748B).withAlpha(56)
+      ..strokeWidth = 1.05;
 
-    final leftW = (-tf.offsetX / tf.scale / stepM).floorToDouble() * stepM;
+    final leftW = (-tf.offsetX / tf.scale / minorStep).floorToDouble() * minorStep;
     final rightW =
-        ((size.width - tf.offsetX) / tf.scale / stepM).ceilToDouble() * stepM;
-    for (double x = leftW; x <= rightW; x += stepM) {
-      final isMajor = ((x * 2).round() % 2 == 0);
+        ((size.width - tf.offsetX) / tf.scale / minorStep).ceilToDouble() *
+            minorStep;
+    for (double x = leftW; x <= rightW + 1e-6; x += minorStep) {
+      final isMajor = ((x / majorStep) - (x / majorStep).round()).abs() < 1e-3;
       final px = x * tf.scale + tf.offsetX;
       canvas.drawLine(
           Offset(px, 0), Offset(px, size.height), isMajor ? majorPaint : minorPaint);
     }
-    final topW = (-tf.offsetY / tf.scale / stepM).floorToDouble() * stepM;
+    final topW = (-tf.offsetY / tf.scale / minorStep).floorToDouble() * minorStep;
     final bottomW =
-        ((size.height - tf.offsetY) / tf.scale / stepM).ceilToDouble() * stepM;
-    for (double y = topW; y <= bottomW; y += stepM) {
-      final isMajor = ((y * 2).round() % 2 == 0);
+        ((size.height - tf.offsetY) / tf.scale / minorStep).ceilToDouble() *
+            minorStep;
+    for (double y = topW; y <= bottomW + 1e-6; y += minorStep) {
+      final isMajor = ((y / majorStep) - (y / majorStep).round()).abs() < 1e-3;
       final py = y * tf.scale + tf.offsetY;
       canvas.drawLine(
           Offset(0, py), Offset(size.width, py), isMajor ? majorPaint : minorPaint);
     }
 
-    // Tracing paper underlay floor
+    // Underlay floor
     for (final g in underlayGeoms) {
       _drawRoom(canvas, g, isUnderlay: true, isSelected: false);
     }
@@ -1048,31 +1940,157 @@ class _FloorPlanPainter extends CustomPainter {
           isUnderlay: false, isSelected: g.room.id == selectedRoomId);
     }
 
+    // Magnetic wall overlap guide line
     if (collinearGuide != null) {
       canvas.drawLine(
         _toPx(collinearGuide!.a),
         _toPx(collinearGuide!.b),
         Paint()
-          ..color = const Color(0xFF0284C7)
-          ..strokeWidth = 1.6,
+          ..color = const Color(0xFF16A34A).withAlpha(110)
+          ..strokeWidth = 6.5
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        _toPx(collinearGuide!.a),
+        _toPx(collinearGuide!.b),
+        Paint()
+          ..color = const Color(0xFF16A34A)
+          ..strokeWidth = 2.2
+          ..strokeCap = StrokeCap.round,
       );
     }
+
+    // Committed architectural quotes
+    for (final q in quotes) {
+      _drawDimensionLine(
+        canvas,
+        Point2D(q.x1M, q.y1M),
+        Point2D(q.x2M, q.y2M),
+        q.displayText,
+        const Color(0xFF0284C7),
+      );
+    }
+
+    // Live quote preview
+    if (quoteStart != null && quotePreview != null) {
+      final d = math.sqrt(math.pow(quotePreview!.x - quoteStart!.x, 2) +
+          math.pow(quotePreview!.y - quoteStart!.y, 2));
+      if (d >= 0.03) {
+        _drawDimensionLine(
+          canvas,
+          quoteStart!,
+          quotePreview!,
+          '${d.toStringAsFixed(2)} m',
+          const Color(0xFFE30613),
+        );
+      } else {
+        canvas.drawCircle(
+          _toPx(quoteStart!),
+          5.5,
+          Paint()..color = const Color(0xFFE30613),
+        );
+      }
+    }
+
+    // Magnetic snap marker
     if (snapIndicator != null) {
       final center = _toPx(snapIndicator!.pt);
       canvas.drawCircle(
         center,
-        14,
+        13,
         Paint()
-          ..color = const Color(0xFF16A34A).withAlpha(140)
+          ..color = const Color(0xFF16A34A).withAlpha(150)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.0,
       );
       canvas.drawCircle(
         center,
-        6.5,
+        5.5,
         Paint()..color = const Color(0xFF16A34A),
       );
     }
+  }
+
+  void _drawDimensionLine(
+    Canvas canvas,
+    Point2D a,
+    Point2D b,
+    String label,
+    Color color,
+  ) {
+    final p1 = _toPx(a);
+    final p2 = _toPx(b);
+    final dx = p2.dx - p1.dx;
+    final dy = p2.dy - p1.dy;
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 2) return;
+    final ux = dx / len;
+    final uy = dy / len;
+    final nx = -uy;
+    final ny = ux;
+
+    final linePaint = Paint()
+      ..color = color
+      ..strokeWidth = 1.8;
+    // Main dimension line
+    canvas.drawLine(p1, p2, linePaint);
+
+    // End perpendicular extension ticks
+    const ext = 8.0;
+    canvas.drawLine(
+      Offset(p1.dx - nx * ext, p1.dy - ny * ext),
+      Offset(p1.dx + nx * ext, p1.dy + ny * ext),
+      linePaint,
+    );
+    canvas.drawLine(
+      Offset(p2.dx - nx * ext, p2.dy - ny * ext),
+      Offset(p2.dx + nx * ext, p2.dy + ny * ext),
+      linePaint,
+    );
+
+    // 45-degree architectural ticks
+    const slash = 5.5;
+    final sx = (ux + nx) * slash;
+    final sy = (uy + ny) * slash;
+    final slashPaint = Paint()
+      ..color = color
+      ..strokeWidth = 2.2;
+    canvas.drawLine(
+        Offset(p1.dx - sx, p1.dy - sy), Offset(p1.dx + sx, p1.dy + sy), slashPaint);
+    canvas.drawLine(
+        Offset(p2.dx - sx, p2.dy - sy), Offset(p2.dx + sx, p2.dy + sy), slashPaint);
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w800,
+          fontFamily: 'monospace',
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+    final pill = Rect.fromCenter(
+      center: mid,
+      width: tp.width + 8,
+      height: tp.height + 4,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(pill, const Radius.circular(4)),
+      Paint()..color = Colors.white.withAlpha(242),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(pill, const Radius.circular(4)),
+      Paint()
+        ..color = color.withAlpha(140)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+    tp.paint(canvas, Offset(mid.dx - tp.width / 2, mid.dy - tp.height / 2));
   }
 
   void _drawRoom(
@@ -1085,8 +2103,8 @@ class _FloorPlanPainter extends CustomPainter {
     final fillCol = isUnderlay
         ? Colors.grey.withAlpha(45)
         : (isSelected
-            ? const Color(0xFFE30613).withAlpha(28)
-            : const Color(0xFFFFFFFF).withAlpha(225));
+            ? const Color(0xFFE30613).withAlpha(26)
+            : const Color(0xFFFFFFFF).withAlpha(232));
     final innerPath = Path()
       ..moveTo(_toPx(g.innerVerts.first).dx, _toPx(g.innerVerts.first).dy);
     for (final p in g.innerVerts.skip(1)) {
@@ -1120,6 +2138,27 @@ class _FloorPlanPainter extends CustomPainter {
         ..strokeWidth = isSelected ? 2.0 : 1.4;
       canvas.drawLine(_toPx(f.innerA), _toPx(f.innerB), linePaint);
       canvas.drawLine(_toPx(f.outerA), _toPx(f.outerB), linePaint);
+
+      if (!isUnderlay && showWallLengths && f.lengthM * tf.scale > 38) {
+        final midIn = Point2D(
+          (f.innerA.x + f.innerB.x) / 2.0 + f.inX * 0.19,
+          (f.innerA.y + f.innerB.y) / 2.0 + f.inY * 0.19,
+        );
+        final p = _toPx(midIn);
+        final tp = TextPainter(
+          text: TextSpan(
+            text: f.lengthM.toStringAsFixed(2),
+            style: const TextStyle(
+              color: Color(0xFF475569),
+              fontSize: 9.0,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'monospace',
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(p.dx - tp.width / 2, p.dy - tp.height / 2));
+      }
     }
 
     if (!isUnderlay) {

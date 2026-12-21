@@ -21,6 +21,8 @@ Future<CrosshairEditResult?> showCrosshairEditorModal(
   required CrosshairParams initialParams,
   required bool isDa,
   String? toPointLabel,
+  String? pointLabel,
+  String? measureLabel,
 }) {
   return showDialog<CrosshairEditResult>(
     context: context,
@@ -31,6 +33,8 @@ Future<CrosshairEditResult?> showCrosshairEditorModal(
       initialParams: initialParams,
       isDa: isDa,
       toPointLabel: toPointLabel,
+      pointLabel: pointLabel,
+      measureLabel: measureLabel,
     ),
   );
 }
@@ -40,6 +44,8 @@ class CrosshairEditorModal extends StatefulWidget {
   final CrosshairParams initialParams;
   final bool isDa;
   final String? toPointLabel;
+  final String? pointLabel;
+  final String? measureLabel;
 
   const CrosshairEditorModal({
     super.key,
@@ -47,6 +53,8 @@ class CrosshairEditorModal extends StatefulWidget {
     required this.initialParams,
     required this.isDa,
     this.toPointLabel,
+    this.pointLabel,
+    this.measureLabel,
   });
 
   @override
@@ -58,6 +66,19 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
   ui.Image? _reticleImg;
   double _aspectRatio = 4 / 3;
   bool _isSaving = false;
+  bool _showBadge = true;
+
+  String get _effectivePointLabel {
+    final explicit = (widget.pointLabel ?? '').trim();
+    if (explicit.isNotEmpty) {
+      return widget.isDa ? 'DA: $explicit' : 'A: $explicit';
+    }
+    if (widget.isDa) return 'DA';
+    final fallbackTo = (widget.toPointLabel ?? '').trim();
+    return fallbackTo.isNotEmpty ? 'A: $fallbackTo' : 'A';
+  }
+
+  String get _effectiveMeasureLabel => (widget.measureLabel ?? '').trim();
 
   @override
   void initState() {
@@ -80,8 +101,8 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
 
   void _updateFromLocalPos(Offset pos, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
-    final xPct = ((pos.dx / size.width) * 100.0).clamp(5.0, 95.0).toDouble();
-    final yPct = ((pos.dy / size.height) * 100.0).clamp(5.0, 95.0).toDouble();
+    final xPct = ((pos.dx / size.width) * 100.0).clamp(2.0, 98.0).toDouble();
+    final yPct = ((pos.dy / size.height) * 100.0).clamp(2.0, 98.0).toDouble();
     setState(() {
       _params = _params.copyWith(xPct: xPct, yPct: yPct);
     });
@@ -94,11 +115,14 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
       final burned = kIsWeb
           ? null
           : await saveBurnedCrosshairFile(
-        widget.rawImgPath,
-        _params,
-        widget.isDa ? 'ref_da' : 'ref_a',
-        toPointLabel: widget.toPointLabel?.trim() ?? '' // o '' se non presente su widget
-      );
+              widget.rawImgPath,
+              _params,
+              widget.isDa ? 'ref_da' : 'ref_a',
+              toPointLabel: _effectivePointLabel,
+              measureLabel: _effectiveMeasureLabel,
+              isDa: widget.isDa,
+              showBadge: _showBadge,
+            );
       if (!mounted) return;
       Navigator.of(context).pop(
         CrosshairEditResult(
@@ -113,9 +137,16 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
 
   @override
   Widget build(BuildContext context) {
+    final headerPoint = widget.isDa
+        ? ((widget.pointLabel ?? '').trim().isNotEmpty
+            ? widget.pointLabel!.trim()
+            : 'DAL PUNTO')
+        : (((widget.pointLabel ?? widget.toPointLabel ?? '').trim().isNotEmpty)
+            ? (widget.pointLabel ?? widget.toPointLabel)!.trim()
+            : 'AL PUNTO');
     final titleText = widget.isDa
-        ? '5. Calibra Mirino - Punto DAL PUNTO'
-        : '6. Calibra Mirino - Punto ${(widget.toPointLabel ?? '').trim().isNotEmpty ? widget.toPointLabel!.trim() : 'AL PUNTO'}';
+        ? '5. Pin prospetto - $headerPoint'
+        : '6. Pin prospetto - $headerPoint';
     final angleSign = _params.angleDeg >= 0 ? '+' : '';
 
     return Dialog.fullscreen(
@@ -137,25 +168,71 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilterChip(
+                selected: _showBadge,
+                onSelected: (v) => setState(() => _showBadge = v),
+                visualDensity: VisualDensity.compact,
+                backgroundColor: const Color(0xFF292524),
+                selectedColor: const Color(0xFF6E8B6B),
+                checkmarkColor: Colors.white,
+                labelStyle: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+                label: const Text('Quota'),
+              ),
+            ),
+          ],
         ),
         body: SafeArea(
           top: false,
           child: Column(
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text(
-                  'Trascina sulla foto o usa i cursori per collimare il reticolo',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xFFD6D3D1), fontSize: 12.5),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Flexible(
+                      child: Text(
+                        'Tocca o trascina il pin per collimare il punto sul prospetto',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Color(0xFFD6D3D1), fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF292524),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '${_params.xPct.toStringAsFixed(1)}% · ${_params.yPct.toStringAsFixed(1)}%',
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFACB9A6),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Expanded(
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(10),
                     child: AspectRatio(
-                      aspectRatio: _aspectRatio.clamp(0.4, 2.5),
+                      aspectRatio: _aspectRatio,
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           final size = Size(
@@ -166,7 +243,9 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
-                                color: const Color(0xFFDC2626),
+                                color: widget.isDa
+                                    ? const Color(0xFF2563EB)
+                                    : const Color(0xFFDC2626),
                                 width: 2,
                               ),
                             ),
@@ -183,12 +262,16 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
                                 children: [
                                   Image.file(
                                     File(widget.rawImgPath),
-                                    fit: BoxFit.cover,
+                                    fit: BoxFit.fill,
                                   ),
                                   CustomPaint(
                                     painter: _CrosshairPainter(
                                       params: _params,
                                       reticle: _reticleImg,
+                                      pointLabel: _effectivePointLabel,
+                                      measureLabel: _effectiveMeasureLabel,
+                                      isDa: widget.isDa,
+                                      showBadge: _showBadge,
                                     ),
                                   ),
                                 ],
@@ -206,25 +289,25 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
                   color: Color(0xFF1C1917),
                   borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
                 ),
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _SliderRow(
                       label: 'Posizione X',
                       valueText: '${_params.xPct.toStringAsFixed(1)}%',
-                      value: _params.xPct.clamp(5.0, 95.0),
-                      min: 5.0,
-                      max: 95.0,
+                      value: _params.xPct.clamp(2.0, 98.0),
+                      min: 2.0,
+                      max: 98.0,
                       onChanged: (v) =>
                           setState(() => _params = _params.copyWith(xPct: v)),
                     ),
                     _SliderRow(
                       label: 'Posizione Y',
                       valueText: '${_params.yPct.toStringAsFixed(1)}%',
-                      value: _params.yPct.clamp(5.0, 95.0),
-                      min: 5.0,
-                      max: 95.0,
+                      value: _params.yPct.clamp(2.0, 98.0),
+                      min: 2.0,
+                      max: 98.0,
                       onChanged: (v) =>
                           setState(() => _params = _params.copyWith(yPct: v)),
                     ),
@@ -234,8 +317,8 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
                           child: _SliderRow(
                             label: 'Scala',
                             valueText: '${_params.scale.toStringAsFixed(1)}x',
-                            value: _params.scale.clamp(0.6, 2.2),
-                            min: 0.6,
+                            value: _params.scale.clamp(0.4, 2.2),
+                            min: 0.4,
                             max: 2.2,
                             onChanged: (v) => setState(
                                 () => _params = _params.copyWith(scale: v)),
@@ -323,17 +406,42 @@ class _CrosshairEditorModalState extends State<CrosshairEditorModal> {
 class _CrosshairPainter extends CustomPainter {
   final CrosshairParams params;
   final ui.Image? reticle;
+  final String pointLabel;
+  final String measureLabel;
+  final bool isDa;
+  final bool showBadge;
 
-  const _CrosshairPainter({required this.params, required this.reticle});
+  const _CrosshairPainter({
+    required this.params,
+    required this.reticle,
+    required this.pointLabel,
+    required this.measureLabel,
+    required this.isDa,
+    required this.showBadge,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    drawCrosshairOverlay(canvas, size, params, reticle);
+    drawCrosshairOverlay(
+      canvas,
+      size,
+      params,
+      reticle,
+      pointLabel: pointLabel,
+      measureLabel: measureLabel,
+      isDa: isDa,
+      showBadge: showBadge,
+    );
   }
 
   @override
   bool shouldRepaint(covariant _CrosshairPainter oldDelegate) =>
-      oldDelegate.params != params || oldDelegate.reticle != reticle;
+      oldDelegate.params != params ||
+      oldDelegate.reticle != reticle ||
+      oldDelegate.pointLabel != pointLabel ||
+      oldDelegate.measureLabel != measureLabel ||
+      oldDelegate.isDa != isDa ||
+      oldDelegate.showBadge != showBadge;
 }
 
 class _SliderRow extends StatelessWidget {

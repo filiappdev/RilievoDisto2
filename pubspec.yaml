@@ -16,6 +16,7 @@ dependencies:
   path_provider: ^2.1.4
   share_plus: ^13.3.1
   archive: ^4.7.1
+  google_mlkit_text_recognition: ^0.15.0
 
 dev_dependencies:
   flutter_test:
@@ -29,4 +30,5 @@ flutter:
     - assets/disto_classic.png
     - assets/disto_d5.png
     - assets/crosshair_reticle.png
+    - assets/header_brushed_metal.png
 

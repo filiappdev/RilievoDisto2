@@ -6,26 +6,9 @@ import '../services/crosshair_renderer.dart';
 import '../services/export_service.dart';
 import '../services/internal_geometry.dart';
 import '../services/plan_resolver.dart';
+import 'crosshair_editor_modal.dart';
 import 'photo_preview_modal.dart';
 import 'plan_point_modal.dart';
-
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'dart:io' show File;
-
-Future<Uint8List?> renderPlanIfAvailableCustom(
-    String? path,
-    List<SurveyPoint> points,
-    List<PlanExistingMarker> markers, {
-      List<PlanQuotaSegment> segments = const [],
-    }) async {
-  if (path == null || path.isEmpty || kIsWeb) return null;
-
-  if (!File(path).existsSync()) {
-    return null;
-  }
-
-  return renderCompositePlanPng(path, markers, segments);
-}
 
 class ResultsExportPane extends StatefulWidget {
   final SurveyProject activeProject;
@@ -49,8 +32,7 @@ class ResultsExportPane extends StatefulWidget {
 
 class _ResultsExportPaneState extends State<ResultsExportPane> {
   bool _isExporting = false;
-  Uint8List? _plan1CompositeBytes;
-  Uint8List? _plan2CompositeBytes;
+  final Map<int, Uint8List> _planCompositeBytes = {};
   final Map<String, Uint8List> _roomSchematicBytes = {};
   String _lastCompositeSig = '';
   String _lastInternalSig = '';
@@ -71,37 +53,29 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     final isInterno =
         widget.activeProject.surveyMode == SurveyMode.internoPlanimetrico;
     if (!isInterno) {
+      final plans = widget.activeProject.activePlans;
+      final plansSig =
+          plans.map((p) => '${p.index}:${p.imgPath}').join('|');
       final sig =
-          '${widget.activeProject.id}_${widget.activeProject.plan1ImgPath}_${widget.activeProject.plan2ImgPath}_${widget.projectPoints.length}_${widget.activeProject.updatedAtMillis}';
+          '${widget.activeProject.id}_${plansSig}_${widget.projectPoints.length}_${widget.activeProject.updatedAtMillis}';
       if (sig == _lastCompositeSig) return;
       _lastCompositeSig = sig;
-
-      final p1Path = widget.activeProject.plan1ImgPath;
-      final p2Path = widget.activeProject.plan2ImgPath;
-
-      final b1 = await renderPlanIfAvailableCustom(
-        p1Path,
-        widget.projectPoints,
-        resolvePlanOverlayMarkers(widget.projectPoints, 1, excludePointId: 0),
-        segments: const <PlanQuotaSegment>[],
-      );
-
-      final b2 = await renderPlanIfAvailableCustom(
-        p2Path,
-        widget.projectPoints,
-        resolvePlanOverlayMarkers(widget.projectPoints, 2, excludePointId: 0),
-        segments: const <PlanQuotaSegment>[],
-      );
-      // final b1 = (p1Path != null && File(p1Path).existsSync())
-      //     ? await renderCompositePlanPng(p1Path, widget.projectPoints, 1)
-      //     : null;
-      // final b2 = (p2Path != null && File(p2Path).existsSync())
-      //     ? await renderCompositePlanPng(p2Path, widget.projectPoints, 2)
-      //     : null;
+      final nextComposites = <int, Uint8List>{};
+      for (final plan in plans) {
+        if (File(plan.imgPath).existsSync()) {
+          final bytes = await renderCompositePlanPng(
+            plan.imgPath,
+            resolvePlanOverlayMarkers(widget.projectPoints, plan.index),
+            resolvePlanQuotaSegments(widget.projectPoints, plan.index),
+          );
+          if (bytes != null) nextComposites[plan.index] = bytes;
+        }
+      }
       if (mounted) {
         setState(() {
-          _plan1CompositeBytes = b1;
-          _plan2CompositeBytes = b2;
+          _planCompositeBytes
+            ..clear()
+            ..addAll(nextComposites);
         });
       }
     } else {
@@ -209,15 +183,58 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     );
   }
 
+  Future<void> _editPointRefMarker(
+    SurveyPoint pt, {
+    required bool isDa,
+  }) async {
+    final rawPath = isDa
+        ? (pt.refDaRawPath ?? pt.refDaImgPath)
+        : (pt.refARawPath ?? pt.refAImgPath);
+    if (rawPath == null || !File(rawPath).existsSync()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isDa
+                ? 'Nessuna foto "5. Rif. DA" disponibile per questo punto.'
+                : 'Nessuna foto "6. Rif. A" disponibile per questo punto.',
+          ),
+        ),
+      );
+      return;
+    }
+    final res = await showCrosshairEditorModal(
+      context,
+      rawImgPath: rawPath,
+      initialParams: isDa ? pt.refDaParams : pt.refAParams,
+      isDa: isDa,
+      toPointLabel: pt.toPoint,
+      pointLabel: isDa ? pt.fromPoint : pt.toPoint,
+      measureLabel: formatMeasureQuotaLabel(pt.measure),
+    );
+    if (res == null || !mounted || widget.onUpdatePoint == null) return;
+    widget.onUpdatePoint!(
+      isDa
+          ? pt.copyWith(
+              refDaRawPath: pt.refDaRawPath ?? rawPath,
+              refDaImgPath: res.burnedImgPath,
+              refDaParams: res.params,
+            )
+          : pt.copyWith(
+              refARawPath: pt.refARawPath ?? rawPath,
+              refAImgPath: res.burnedImgPath,
+              refAParams: res.params,
+            ),
+    );
+  }
+
   Future<void> _editPointPlanMarker(SurveyPoint pt) async {
-    final planPath = pt.planIndex == 1
-        ? widget.activeProject.plan1ImgPath
-        : widget.activeProject.plan2ImgPath;
+    final planPath = widget.activeProject.getPlanImgPath(pt.planIndex);
+    final planLabel = widget.activeProject.getPlanLabel(pt.planIndex);
     if (planPath == null || !File(planPath).existsSync()) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-              'Carica prima la Planimetria ${pt.planIndex} dalla scheda Dati.'),
+              'Carica prima "$planLabel" dalla sezione Planimetria.'),
         ),
       );
       return;
@@ -307,38 +324,68 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    ChoiceChip(
-                      label: const Text('PLAN 1'),
-                      selected: planIdx == 1,
-                      onSelected: (_) => setLocal(() {
-                        if (planIdx != 1) {
-                          planIdx = 1;
-                          pParams = null;
-                          pFromParams = null;
-                        }
-                      }),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: const Text('PLAN 2'),
-                      selected: planIdx == 2,
-                      onSelected: (_) => setLocal(() {
-                        if (planIdx != 2) {
-                          planIdx = 2;
-                          pParams = null;
-                          pFromParams = null;
-                        }
-                      }),
-                    ),
-                    const Spacer(),
-                    FilledButton.tonalIcon(
-                      onPressed: () => Navigator.of(ctx).pop('PLAN'),
-                      icon: const Icon(Icons.gps_fixed, size: 15),
-                      label: const Text('Posiziona'),
-                    ),
-                  ],
+                Builder(
+                  builder: (_) {
+                    final availableIndices = <int>{
+                      for (final p in widget.activeProject.activePlans) p.index,
+                      planIdx,
+                    }.toList()
+                      ..sort();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final idx in availableIndices)
+                              ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  widget.activeProject.getPlanLabel(idx),
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                selected: planIdx == idx,
+                                onSelected: (_) => setLocal(() {
+                                  if (planIdx != idx) {
+                                    planIdx = idx;
+                                    pParams = null;
+                                    pFromParams = null;
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          alignment: WrapAlignment.end,
+                          children: [
+                            if ((pt.refDaRawPath ?? pt.refDaImgPath) != null)
+                              OutlinedButton.icon(
+                                onPressed: () => Navigator.of(ctx).pop('PIN_DA'),
+                                icon: const Icon(Icons.open_with, size: 14),
+                                label: const Text('Pin DA',
+                                    style: TextStyle(fontSize: 11.5)),
+                              ),
+                            if ((pt.refARawPath ?? pt.refAImgPath) != null)
+                              OutlinedButton.icon(
+                                onPressed: () => Navigator.of(ctx).pop('PIN_A'),
+                                icon: const Icon(Icons.open_with, size: 14),
+                                label: const Text('Pin A',
+                                    style: TextStyle(fontSize: 11.5)),
+                              ),
+                            FilledButton.tonalIcon(
+                              onPressed: () => Navigator.of(ctx).pop('PLAN'),
+                              icon: const Icon(Icons.gps_fixed, size: 15),
+                              label: const Text('Posiziona'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -381,6 +428,12 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     } else if (action == 'PLAN') {
       widget.onUpdatePoint?.call(nextPt);
       await _editPointPlanMarker(nextPt);
+    } else if (action == 'PIN_DA') {
+      widget.onUpdatePoint?.call(nextPt);
+      await _editPointRefMarker(nextPt, isDa: true);
+    } else if (action == 'PIN_A') {
+      widget.onUpdatePoint?.call(nextPt);
+      await _editPointRefMarker(nextPt, isDa: false);
     }
   }
 
@@ -393,10 +446,17 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
         widget.activeProject.internalData ?? createDefaultInternalData();
 
     final hasExternalExportable = widget.projectPoints.isNotEmpty ||
-        widget.activeProject.plan1ImgPath != null ||
-        widget.activeProject.plan2ImgPath != null;
+        widget.activeProject.activePlans.isNotEmpty;
 
-    return Column(
+    final baseTheme = Theme.of(context);
+    final isDark = baseTheme.brightness == Brightness.dark;
+    final esternoSageBg =
+        isDark ? const Color(0xFF232A21) : const Color(0xFFACB9A6);
+    final esternoSubBg =
+        isDark ? const Color(0xFF2E372B) : const Color(0xFFE9EEE7);
+    final esternoBorder =
+        isDark ? const Color(0xFF424F3E) : const Color(0xFF8A9B83);
+    final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // EXPORT BAR CARD
@@ -517,9 +577,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                 ),
 
                 // Annotated plans gallery (Esterno)
-                if (!isInterno &&
-                    (_plan1CompositeBytes != null ||
-                        _plan2CompositeBytes != null)) ...[
+                if (!isInterno && _planCompositeBytes.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   const Text(
                     'Planimetrie annotate incluse nell\'esportazione:',
@@ -527,86 +585,72 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                         TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      if (_plan1CompositeBytes != null)
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => _previewBytes(
-                                _plan1CompositeBytes!, 'Planimetria 1 annotata'),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Stack(
-                                children: [
-                                  Image.memory(_plan1CompositeBytes!,
-                                      height: 92,
-                                      width: double.infinity,
-                                      fit: BoxFit.cover),
-                                  Positioned(
-                                    left: 6,
-                                    bottom: 6,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withAlpha(185),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: const Text(
-                                        'Plan 1',
-                                        style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                  Builder(
+                    builder: (_) {
+                      final entries = _planCompositeBytes.entries.toList()
+                        ..sort((a, b) => a.key.compareTo(b.key));
+                      return SizedBox(
+                        height: 96,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: entries.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: 8),
+                          itemBuilder: (_, i) {
+                            final planIdx = entries[i].key;
+                            final bytes = entries[i].value;
+                            final label =
+                                widget.activeProject.getPlanLabel(planIdx);
+                            return InkWell(
+                              onTap: () => _previewBytes(
+                                bytes,
+                                '$label annotata',
                               ),
-                            ),
-                          ),
-                        ),
-                      if (_plan1CompositeBytes != null &&
-                          _plan2CompositeBytes != null)
-                        const SizedBox(width: 8),
-                      if (_plan2CompositeBytes != null)
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => _previewBytes(
-                                _plan2CompositeBytes!, 'Planimetria 2 annotata'),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Stack(
-                                children: [
-                                  Image.memory(_plan2CompositeBytes!,
-                                      height: 92,
-                                      width: double.infinity,
-                                      fit: BoxFit.cover),
-                                  Positioned(
-                                    left: 6,
-                                    bottom: 6,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withAlpha(185),
-                                        borderRadius: BorderRadius.circular(6),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: SizedBox(
+                                  width: entries.length == 1 ? 220 : 148,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      Image.memory(bytes, fit: BoxFit.cover),
+                                      Positioned(
+                                        left: 6,
+                                        bottom: 6,
+                                        right: 6,
+                                        child: Align(
+                                          alignment: Alignment.bottomLeft,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  Colors.black.withAlpha(185),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                       ),
-                                      child: const Text(
-                                        'Plan 2',
-                                        style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700),
-                                      ),
-                                    ),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         ),
-                    ],
+                      );
+                    },
                   ),
                 ],
 
@@ -676,8 +720,11 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
         if (isInterno) ...[
           ...data.rooms.map((room) {
             final floorName = data.floors
-                    .where((f) => f.id == room.floorId)
-                    .firstOrNull
+                    .cast<InternalFloor?>()
+                    .firstWhere(
+                      (f) => f?.id == room.floorId,
+                      orElse: () => null,
+                    )
                     ?.name ??
                 'Piano';
             final solved = solveRoomPolygon(room);
@@ -774,7 +821,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                     if (solved.solverMethod == PolygonSolverMethod.leastSquares) ...[
                       const Divider(height: 16),
                       Text(
-                        'Solver Minimi Quadrati (${solved.solverConstraintsCount} vincoli · ${solved.solverIterations} iter.) · '
+                        'Solver Minimi Quadrati${solved.usedDijkstraOrdering ? " + Dijkstra" : ""} (${solved.solverConstraintsCount} vincoli · ${solved.solverIterations} iter.) · '
                         'RMS ${solved.solverRmsErrorMm?.toStringAsFixed(1) ?? "—"} mm · Max ${solved.solverMaxErrorMm?.toStringAsFixed(1) ?? "—"} mm',
                         style: const TextStyle(
                             fontSize: 11.5, fontWeight: FontWeight.w700),
@@ -853,13 +900,19 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                     const SizedBox(height: 6),
                     ...data.passages.map((p) {
                       final fromR = data.rooms
-                              .where((r) => r.id == p.fromRoomId)
-                              .firstOrNull
+                              .cast<InternalRoom?>()
+                              .firstWhere(
+                                (r) => r?.id == p.fromRoomId,
+                                orElse: () => null,
+                              )
                               ?.name ??
                           p.fromRoomId;
                       final toR = data.rooms
-                              .where((r) => r.id == p.toRoomId)
-                              .firstOrNull
+                              .cast<InternalRoom?>()
+                              .firstWhere(
+                                (r) => r?.id == p.toRoomId,
+                                orElse: () => null,
+                              )
                               ?.name ??
                           p.toRoomId;
                       return ListTile(
@@ -992,7 +1045,8 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
-                                        'PLAN ${pt.planIndex}',
+                                        widget.activeProject
+                                            .getPlanLabel(pt.planIndex),
                                         style: const TextStyle(
                                           fontWeight: FontWeight.w700,
                                           color: Color(0xFFDC2626),
@@ -1015,7 +1069,14 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                         onTap: () => showPhotoPreviewModal(
                                           context,
                                           imagePath: pt.refDaImgPath!,
-                                          title: 'Rif. DA #${idx + 1}',
+                                          title: '5. Rif. DA #${idx + 1}',
+                                          onEditPin: isClosed
+                                              ? null
+                                              : () => _editPointRefMarker(
+                                                    pt,
+                                                    isDa: true,
+                                                  ),
+                                          editPinLabel: 'Sposta pin',
                                         ),
                                         child: ClipRRect(
                                           borderRadius:
@@ -1037,7 +1098,14 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                         onTap: () => showPhotoPreviewModal(
                                           context,
                                           imagePath: pt.refAImgPath!,
-                                          title: 'Rif. A #${idx + 1}',
+                                          title: '6. Rif. A #${idx + 1}',
+                                          onEditPin: isClosed
+                                              ? null
+                                              : () => _editPointRefMarker(
+                                                    pt,
+                                                    isDa: false,
+                                                  ),
+                                          editPinLabel: 'Sposta pin',
                                         ),
                                         child: ClipRRect(
                                           borderRadius:
@@ -1083,6 +1151,33 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
             ),
           ),
       ],
+    );
+
+    if (isInterno) return body;
+
+    final sageScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFFACB9A6),
+      brightness: baseTheme.brightness,
+    ).copyWith(
+      surface: esternoSageBg,
+      surfaceContainerLow: esternoSageBg,
+      surfaceContainerHighest: esternoSubBg,
+    );
+
+    return Theme(
+      data: baseTheme.copyWith(
+        colorScheme: sageScheme,
+        cardTheme: CardThemeData(
+          color: esternoSageBg,
+          surfaceTintColor: Colors.transparent,
+          elevation: 1,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: esternoBorder.withAlpha(isDark ? 160 : 120)),
+          ),
+        ),
+      ),
+      child: body,
     );
   }
 }

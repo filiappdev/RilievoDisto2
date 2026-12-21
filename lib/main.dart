@@ -115,8 +115,9 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
   Future<void> _capturePlan(
     BuildContext scaffoldCtx,
     SurveyProject project,
-    int planNumber,
-  ) async {
+    int planNumber, {
+    ImageSource? sourceOverride,
+  }) async {
     if (project.status == ProjectStatus.closed) {
       ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
         const SnackBar(
@@ -126,28 +127,24 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
       return;
     }
 
-    final src = _photoSource == PhotoSource.gallery
-        ? ImageSource.gallery
-        : ImageSource.camera;
+    final src = sourceOverride ??
+        (_photoSource == PhotoSource.gallery
+            ? ImageSource.gallery
+            : ImageSource.camera);
     final picked = await _picker.pickImage(source: src, imageQuality: 88);
     if (picked == null || !mounted) return;
 
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _updateProject(
-      planNumber == 1
-          ? project.copyWith(plan1ImgPath: picked.path, updatedAtMillis: now)
-          : project.copyWith(plan2ImgPath: picked.path, updatedAtMillis: now),
-    );
+    _updateProject(project.withPlanPath(planNumber, picked.path));
   }
 
   void _removePlan(SurveyProject project, int planNumber) {
     if (project.status == ProjectStatus.closed) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _updateProject(
-      planNumber == 1
-          ? project.copyWith(clearPlan1ImgPath: true, updatedAtMillis: now)
-          : project.copyWith(clearPlan2ImgPath: true, updatedAtMillis: now),
-    );
+    _updateProject(project.withPlanRemoved(planNumber));
+  }
+
+  void _renamePlan(SurveyProject project, int planNumber, String label) {
+    if (project.status == ProjectStatus.closed) return;
+    _updateProject(project.withPlanLabel(planNumber, label));
   }
 
   void _finishProject(BuildContext scaffoldCtx, SurveyProject project) {
@@ -366,8 +363,14 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                     navDestinations.contains(_tab) ? _tab : _NavDestination.capture;
                 final selectedNavIndex = navDestinations.indexOf(effectiveTab);
 
+                final effectiveBg = isInterno
+                    ? bgColor
+                    : (_isDarkTheme
+                        ? const Color(0xFF141813)
+                        : const Color(0xFFDDE4DA));
+
                 return Scaffold(
-                  backgroundColor: bgColor,
+                  backgroundColor: effectiveBg,
                   appBar: SurveyAppBar(
                     activeProject: project,
                     isDarkTheme: _isDarkTheme,
@@ -439,16 +442,25 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                       distoModel: project.distoModel,
                                       isDarkTheme: _isDarkTheme,
                                       isClosed: isClosed,
-                                      onChangeInternalData: (nextInternal) {
-                                        _updateProject(
-                                          project.copyWith(
-                                            internalData: nextInternal,
-                                            updatedAtMillis: DateTime.now()
-                                                .millisecondsSinceEpoch,
-                                          ),
-                                        );
-                                      },
-                                    )
+                                        onChangeInternalData: (nextInternal) {
+                                          _updateProject(
+                                            project.copyWith(
+                                              internalData: nextInternal,
+                                              updatedAtMillis: DateTime.now()
+                                                  .millisecondsSinceEpoch,
+                                            ),
+                                          );
+                                        },
+                                        onDistoModelChanged: (model) {
+                                          _updateProject(
+                                            project.copyWith(
+                                              distoModel: model,
+                                              updatedAtMillis: DateTime.now()
+                                                  .millisecondsSinceEpoch,
+                                            ),
+                                          );
+                                        },
+                                      )
                                   : PuntualeCapturePane(
                                       activeProject: project,
                                       projectPoints: projectPoints,
@@ -467,12 +479,28 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                         });
                                         _storage.savePoints(_points);
                                       },
-                                      onCapturePlan: (planNumber) =>
+                                      onDistoModelChanged: (model) {
+                                        _updateProject(
+                                          project.copyWith(
+                                            distoModel: model,
+                                            updatedAtMillis: DateTime.now()
+                                                .millisecondsSinceEpoch,
+                                          ),
+                                        );
+                                      },
+                                      onCapturePlan: (planNumber,
+                                              {sourceOverride}) =>
                                           _capturePlan(
                                         scaffoldCtx,
                                         project,
                                         planNumber,
+                                        sourceOverride: sourceOverride,
                                       ),
+                                      onRemovePlan: (planNumber) =>
+                                          _removePlan(project, planNumber),
+                                      onRenamePlan: (planNumber, label) =>
+                                          _renamePlan(
+                                              project, planNumber, label),
                                     ))
                             else if (effectiveTab == _NavDestination.planimetry)
                               FloorPlanAssemblyPane(
@@ -594,42 +622,57 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                       ),
                     ),
                   ),
-                  bottomNavigationBar: NavigationBar(
-                    selectedIndex: selectedNavIndex,
-                    onDestinationSelected: (idx) {
-                      setState(() => _tab = navDestinations[idx]);
-                    },
-                    destinations: [
-                      const NavigationDestination(
-                        icon: Icon(Icons.camera_alt_outlined),
-                        selectedIcon:
-                            Icon(Icons.camera_alt, color: Color(0xFFE30613)),
-                        label: 'Acquisizione',
-                      ),
-                      if (isInterno)
+                  bottomNavigationBar: Theme(
+                    data: isInterno
+                        ? Theme.of(scaffoldCtx)
+                        : Theme.of(scaffoldCtx).copyWith(
+                            navigationBarTheme: NavigationBarThemeData(
+                              backgroundColor: _isDarkTheme
+                                  ? const Color(0xFF1E241C)
+                                  : const Color(0xFFACB9A6),
+                              surfaceTintColor: Colors.transparent,
+                              indicatorColor: _isDarkTheme
+                                  ? const Color(0xFF394635)
+                                  : const Color(0xFFE9EEE7),
+                            ),
+                          ),
+                    child: NavigationBar(
+                      selectedIndex: selectedNavIndex,
+                      onDestinationSelected: (idx) {
+                        setState(() => _tab = navDestinations[idx]);
+                      },
+                      destinations: [
                         const NavigationDestination(
-                          icon: Icon(Icons.layers_outlined),
+                          icon: Icon(Icons.camera_alt_outlined),
                           selectedIcon:
-                              Icon(Icons.layers, color: Color(0xFFE30613)),
-                          label: 'Planimetria',
+                              Icon(Icons.camera_alt, color: Color(0xFFE30613)),
+                          label: 'Acquisizione',
                         ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.table_chart_outlined),
-                        selectedIcon: const Icon(
-                          Icons.table_chart,
-                          color: Color(0xFFE30613),
+                        if (isInterno)
+                          const NavigationDestination(
+                            icon: Icon(Icons.layers_outlined),
+                            selectedIcon:
+                                Icon(Icons.layers, color: Color(0xFFE30613)),
+                            label: 'Planimetria',
+                          ),
+                        NavigationDestination(
+                          icon: const Icon(Icons.table_chart_outlined),
+                          selectedIcon: const Icon(
+                            Icons.table_chart,
+                            color: Color(0xFFE30613),
+                          ),
+                          label: isInterno
+                              ? 'Tabella'
+                              : 'Tabella (${projectPoints.length})',
                         ),
-                        label: isInterno
-                            ? 'Tabella'
-                            : 'Tabella (${projectPoints.length})',
-                      ),
-                      const NavigationDestination(
-                        icon: Icon(Icons.settings_outlined),
-                        selectedIcon:
-                            Icon(Icons.settings, color: Color(0xFFE30613)),
-                        label: 'Impostazioni',
-                      ),
-                    ],
+                        const NavigationDestination(
+                          icon: Icon(Icons.settings_outlined),
+                          selectedIcon:
+                              Icon(Icons.settings, color: Color(0xFFE30613)),
+                          label: 'Impostazioni',
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },

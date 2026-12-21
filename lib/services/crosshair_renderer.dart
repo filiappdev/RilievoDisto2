@@ -18,6 +18,7 @@ Future<ui.Image?> loadTransparentReticleImage() async {
       final data = await rootBundle.load('assets/crosshair_reticle.png');
       final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
       final frame = await codec.getNextFrame();
+      codec.dispose();
       final srcImg = frame.image;
       final byteData =
           await srcImg.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -40,8 +41,7 @@ Future<ui.Image?> loadTransparentReticleImage() async {
         }
       }
 
-      final completer = ui.ImmutableBuffer.fromUint8List;
-      final imm = await completer(bytes);
+      final imm = await ui.ImmutableBuffer.fromUint8List(bytes);
       final desc = ui.ImageDescriptor.raw(
         imm,
         width: srcImg.width,
@@ -50,6 +50,10 @@ Future<ui.Image?> loadTransparentReticleImage() async {
       );
       final outCodec = await desc.instantiateCodec();
       final outFrame = await outCodec.getNextFrame();
+      outCodec.dispose();
+      desc.dispose();
+      imm.dispose();
+      srcImg.dispose();
       _cachedTransparentReticle = outFrame.image;
       return _cachedTransparentReticle;
     } catch (_) {
@@ -76,8 +80,12 @@ void drawCrosshairOverlay(
   Canvas canvas,
   Size size,
   CrosshairParams params,
-  ui.Image? reticle,
-) {
+  ui.Image? reticle, {
+  String pointLabel = '',
+  String measureLabel = '',
+  bool isDa = false,
+  bool showBadge = false,
+}) {
   final cx = (params.xPct / 100.0) * size.width;
   final cy = (params.yPct / 100.0) * size.height;
   final baseSize = math.min(size.width, size.height) * 0.24;
@@ -124,6 +132,63 @@ void drawCrosshairOverlay(
     );
   }
   canvas.restore();
+
+  if (!showBadge) return;
+  final cleanLabel = pointLabel.trim();
+  final cleanMeasure = measureLabel.trim();
+  final parts = <String>[
+    if (cleanLabel.isNotEmpty) cleanLabel,
+    if (cleanMeasure.isNotEmpty) cleanMeasure,
+  ];
+  if (parts.isEmpty) return;
+
+  final badgeText = parts.join(' · ');
+  final baseDim = math.min(size.width, size.height);
+  final fontSize = math.max(11.0, (baseDim * 0.032).clamp(11.0, 28.0));
+  final tp = TextPainter(
+    text: TextSpan(
+      text: badgeText,
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: fontSize,
+        fontWeight: FontWeight.w800,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: math.max(80.0, size.width * 0.82));
+
+  final padX = fontSize * 0.55;
+  final padY = fontSize * 0.28;
+  final pillW = tp.width + padX * 2;
+  final pillH = tp.height + padY * 2;
+  final pinRadius = targetDiameter * 0.52;
+  final desiredTop = cy - pinRadius - pillH - 6;
+  final topY = desiredTop < 6
+      ? (cy + pinRadius + 6).clamp(6.0, math.max(6.0, size.height - pillH - 6))
+      : desiredTop;
+  final leftX =
+      (cx - pillW / 2).clamp(6.0, math.max(6.0, size.width - pillW - 6));
+
+  final rect = RRect.fromRectAndRadius(
+    Rect.fromLTWH(leftX, topY, pillW, pillH),
+    Radius.circular(pillH / 2),
+  );
+  canvas.drawRRect(
+    rect,
+    Paint()
+      ..color = isDa ? const Color(0xFF1D4ED8) : const Color(0xFFDC2626),
+  );
+  canvas.drawRRect(
+    rect,
+    Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.4, baseDim * 0.003),
+  );
+  tp.paint(
+    canvas,
+    Offset(rect.left + padX, rect.top + (pillH - tp.height) / 2),
+  );
 }
 
 void drawPlanQuotaSegmentOverlay(
@@ -281,7 +346,14 @@ void drawPlanMarkerOverlay(
   canvas.save();
   canvas.translate(cx, cy);
   canvas.rotate((params.angleDeg * math.pi) / 180.0);
-  if (reticle != null && variant != 'DA') {
+  if (reticle != null) {
+    final paint = Paint()
+      ..filterQuality = FilterQuality.high
+      ..color = Colors.white.withAlpha(isSecondary ? 185 : 255);
+    if (variant == 'DA') {
+      paint.colorFilter =
+          const ColorFilter.mode(Color(0xFF2563EB), BlendMode.srcIn);
+    }
     canvas.drawImageRect(
       reticle,
       Rect.fromLTWH(0, 0, reticle.width.toDouble(), reticle.height.toDouble()),
@@ -290,9 +362,7 @@ void drawPlanMarkerOverlay(
         width: targetDiameter,
         height: targetDiameter,
       ),
-      Paint()
-        ..filterQuality = FilterQuality.high
-        ..color = Colors.white.withAlpha(isSecondary ? 185 : 255),
+      paint,
     );
   } else {
     final strokeW = math.max(2.0, radius * 0.14);
@@ -360,8 +430,12 @@ void drawPlanMarkerOverlay(
 
 Future<Uint8List?> renderBurnedCrosshairPng(
   String rawImgPath,
-  CrosshairParams params,
-) async {
+  CrosshairParams params, {
+  String pointLabel = '',
+  String measureLabel = '',
+  bool isDa = false,
+  bool showBadge = false,
+}) async {
   final baseImg = await decodeFileUiImage(rawImgPath);
   if (baseImg == null) return null;
   final reticle = await loadTransparentReticleImage();
@@ -386,6 +460,10 @@ Future<Uint8List?> renderBurnedCrosshairPng(
     Size(outW.toDouble(), outH.toDouble()),
     params,
     reticle,
+    pointLabel: pointLabel,
+    measureLabel: measureLabel,
+    isDa: isDa,
+    showBadge: showBadge,
   );
 
   final pic = recorder.endRecording();
@@ -397,8 +475,20 @@ Future<Uint8List?> renderBurnedCrosshairPng(
 Future<String?> saveBurnedCrosshairFile(
   String rawImgPath,
   CrosshairParams params,
-  String prefix, {required String toPointLabel}) async {
-  final bytes = await renderBurnedCrosshairPng(rawImgPath, params);
+  String prefix, {
+  String toPointLabel = '',
+  String measureLabel = '',
+  bool isDa = false,
+  bool showBadge = false,
+}) async {
+  final bytes = await renderBurnedCrosshairPng(
+    rawImgPath,
+    params,
+    pointLabel: toPointLabel,
+    measureLabel: measureLabel,
+    isDa: isDa,
+    showBadge: showBadge,
+  );
   if (bytes == null) return null;
   final dir = await getApplicationDocumentsDirectory();
   final file = File(

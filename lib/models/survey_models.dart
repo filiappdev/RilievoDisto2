@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 enum DistoModel {
   classic,
@@ -121,9 +122,15 @@ String sanitizeDistoMeasureInput(String raw) {
 }
 
 String? extractNumericMeasureFromText(String raw) {
-  final m = RegExp(r'\d+[.,]\d{1,3}').firstMatch(raw);
+  final normalized = raw
+      .replaceAll(',', '.')
+      .replaceAll('·', '.')
+      .replaceAll('•', '.')
+      .replaceAll(RegExp(r'(\d)\s*\.\s*(\d)'), r'$1.$2');
+  final m = RegExp(r'\b\d{1,3}\.\d{1,4}\b').firstMatch(normalized) ??
+      RegExp(r'\d{1,3}\.\d{1,4}').firstMatch(normalized);
   if (m == null) return null;
-  final clean = m.group(0)!.replaceAll(',', '.');
+  final clean = m.group(0)!;
   final val = double.tryParse(clean);
   if (val == null || val <= 0 || val > 500) return null;
   return clean;
@@ -831,10 +838,93 @@ class InternalFloor {
   }
 }
 
+class FloorPlanQuote {
+  final String id;
+  final String floorId;
+  final double x1M;
+  final double y1M;
+  final double x2M;
+  final double y2M;
+  final String? labelOverride;
+  final int timestampMillis;
+
+  const FloorPlanQuote({
+    required this.id,
+    required this.floorId,
+    required this.x1M,
+    required this.y1M,
+    required this.x2M,
+    required this.y2M,
+    this.labelOverride,
+    this.timestampMillis = 0,
+  });
+
+  double get distanceM {
+    final dx = x2M - x1M;
+    final dy = y2M - y1M;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  String get displayText {
+    final ov = labelOverride?.trim() ?? '';
+    if (ov.isNotEmpty) return ov;
+    return '${distanceM.toStringAsFixed(2)} m';
+  }
+
+  FloorPlanQuote copyWith({
+    String? id,
+    String? floorId,
+    double? x1M,
+    double? y1M,
+    double? x2M,
+    double? y2M,
+    String? labelOverride,
+    bool clearLabelOverride = false,
+    int? timestampMillis,
+  }) {
+    return FloorPlanQuote(
+      id: id ?? this.id,
+      floorId: floorId ?? this.floorId,
+      x1M: x1M ?? this.x1M,
+      y1M: y1M ?? this.y1M,
+      x2M: x2M ?? this.x2M,
+      y2M: y2M ?? this.y2M,
+      labelOverride:
+          clearLabelOverride ? null : (labelOverride ?? this.labelOverride),
+      timestampMillis: timestampMillis ?? this.timestampMillis,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'floorId': floorId,
+        'x1M': x1M,
+        'y1M': y1M,
+        'x2M': x2M,
+        'y2M': y2M,
+        'labelOverride': labelOverride,
+        'timestampMillis': timestampMillis,
+      };
+
+  factory FloorPlanQuote.fromJson(Map<String, dynamic> json) {
+    return FloorPlanQuote(
+      id: json['id'] as String? ?? '',
+      floorId: json['floorId'] as String? ?? '',
+      x1M: (json['x1M'] as num?)?.toDouble() ?? 0.0,
+      y1M: (json['y1M'] as num?)?.toDouble() ?? 0.0,
+      x2M: (json['x2M'] as num?)?.toDouble() ?? 0.0,
+      y2M: (json['y2M'] as num?)?.toDouble() ?? 0.0,
+      labelOverride: json['labelOverride'] as String?,
+      timestampMillis: (json['timestampMillis'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class InternalSurveyData {
   final List<InternalFloor> floors;
   final List<InternalRoom> rooms;
   final List<RoomPassage> passages;
+  final List<FloorPlanQuote> quotes;
   final String? activeFloorId;
   final String? activeRoomId;
   final String? activeWallId;
@@ -843,6 +933,7 @@ class InternalSurveyData {
     required this.floors,
     required this.rooms,
     this.passages = const [],
+    this.quotes = const [],
     this.activeFloorId,
     this.activeRoomId,
     this.activeWallId,
@@ -852,6 +943,7 @@ class InternalSurveyData {
     List<InternalFloor>? floors,
     List<InternalRoom>? rooms,
     List<RoomPassage>? passages,
+    List<FloorPlanQuote>? quotes,
     String? activeFloorId,
     String? activeRoomId,
     String? activeWallId,
@@ -860,6 +952,7 @@ class InternalSurveyData {
       floors: floors ?? this.floors,
       rooms: rooms ?? this.rooms,
       passages: passages ?? this.passages,
+      quotes: quotes ?? this.quotes,
       activeFloorId: activeFloorId ?? this.activeFloorId,
       activeRoomId: activeRoomId ?? this.activeRoomId,
       activeWallId: activeWallId ?? this.activeWallId,
@@ -870,6 +963,7 @@ class InternalSurveyData {
         'floors': floors.map((f) => f.toJson()).toList(),
         'rooms': rooms.map((r) => r.toJson()).toList(),
         'passages': passages.map((p) => p.toJson()).toList(),
+        'quotes': quotes.map((q) => q.toJson()).toList(),
         'activeFloorId': activeFloorId,
         'activeRoomId': activeRoomId,
         'activeWallId': activeWallId,
@@ -885,6 +979,10 @@ class InternalSurveyData {
           .toList(),
       passages: (json['passages'] as List<dynamic>? ?? [])
           .map((e) => RoomPassage.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      quotes: (json['quotes'] as List<dynamic>? ?? [])
+          .map((e) =>
+              FloorPlanQuote.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
       activeFloorId: json['activeFloorId'] as String?,
       activeRoomId: json['activeRoomId'] as String?,
@@ -921,6 +1019,49 @@ class PlanQuotaSegment {
     required this.fromLabel,
     required this.toLabel,
   });
+}
+
+class PlanSheet {
+  final int index;
+  final String imgPath;
+  final String? label;
+
+  const PlanSheet({
+    required this.index,
+    required this.imgPath,
+    this.label,
+  });
+
+  String get displayName =>
+      (label != null && label!.trim().isNotEmpty) ? label!.trim() : 'PLAN $index';
+
+  PlanSheet copyWith({
+    int? index,
+    String? imgPath,
+    String? label,
+    bool clearLabel = false,
+  }) {
+    return PlanSheet(
+      index: index ?? this.index,
+      imgPath: imgPath ?? this.imgPath,
+      label: clearLabel ? null : (label ?? this.label),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        'imgPath': imgPath,
+        if (label != null && label!.trim().isNotEmpty) 'label': label!.trim(),
+      };
+
+  factory PlanSheet.fromJson(Map<String, dynamic> json) {
+    final idx = (json['index'] as num?)?.toInt() ?? 1;
+    return PlanSheet(
+      index: idx < 1 ? 1 : idx,
+      imgPath: json['imgPath'] as String? ?? '',
+      label: json['label'] as String?,
+    );
+  }
 }
 
 class SurveyPoint {
@@ -1056,7 +1197,9 @@ class SurveyPoint {
       fromPoint: json['fromPoint'] as String? ?? '',
       toPoint: json['toPoint'] as String? ?? '',
       notes: json['notes'] as String? ?? '',
-      planIndex: ((json['planIndex'] as num?)?.toInt() ?? 1) == 2 ? 2 : 1,
+      planIndex: ((json['planIndex'] as num?)?.toInt() ?? 1) < 1
+          ? 1
+          : ((json['planIndex'] as num?)?.toInt() ?? 1),
       planParams: json['planParams'] != null
           ? CrosshairParams.fromJson(
               Map<String, dynamic>.from(json['planParams'] as Map))
@@ -1094,6 +1237,8 @@ class SurveyProject {
   final InternalSurveyData? internalData;
   final String? plan1ImgPath;
   final String? plan2ImgPath;
+  final List<PlanSheet> extraPlans;
+  final Map<int, String> planLabels;
   final SyncStatus syncStatus;
   final int createdAtMillis;
   final int updatedAtMillis;
@@ -1110,10 +1255,151 @@ class SurveyProject {
     this.internalData,
     this.plan1ImgPath,
     this.plan2ImgPath,
+    this.extraPlans = const [],
+    this.planLabels = const {},
     this.syncStatus = SyncStatus.localOnly,
     required this.createdAtMillis,
     required this.updatedAtMillis,
   });
+
+  /// All loaded planimetrie sorted by stable 1-based index (1, 2, 3, ...).
+  List<PlanSheet> get activePlans {
+    final result = <PlanSheet>[];
+    if (plan1ImgPath != null && plan1ImgPath!.isNotEmpty) {
+      result.add(PlanSheet(
+        index: 1,
+        imgPath: plan1ImgPath!,
+        label: planLabels[1],
+      ));
+    }
+    if (plan2ImgPath != null && plan2ImgPath!.isNotEmpty) {
+      result.add(PlanSheet(
+        index: 2,
+        imgPath: plan2ImgPath!,
+        label: planLabels[2],
+      ));
+    }
+    for (final p in extraPlans) {
+      if (p.index >= 3 && p.imgPath.isNotEmpty) {
+        result.add(PlanSheet(
+          index: p.index,
+          imgPath: p.imgPath,
+          label: planLabels[p.index] ?? p.label,
+        ));
+      }
+    }
+    result.sort((a, b) => a.index.compareTo(b.index));
+    return result;
+  }
+
+  /// Next free 1-based planimetria index when pressing `+`.
+  int get nextPlanIndex {
+    if (plan1ImgPath == null || plan1ImgPath!.isEmpty) return 1;
+    if (plan2ImgPath == null || plan2ImgPath!.isEmpty) return 2;
+    int maxIdx = 2;
+    for (final p in extraPlans) {
+      if (p.index > maxIdx) maxIdx = p.index;
+    }
+    return maxIdx + 1;
+  }
+
+  String? getPlanImgPath(int index) {
+    if (index == 1) return plan1ImgPath;
+    if (index == 2) return plan2ImgPath;
+    for (final p in extraPlans) {
+      if (p.index == index && p.imgPath.isNotEmpty) return p.imgPath;
+    }
+    return null;
+  }
+
+  String getPlanLabel(int index) {
+    final direct = planLabels[index];
+    if (direct != null && direct.trim().isNotEmpty) return direct.trim();
+    for (final p in extraPlans) {
+      if (p.index == index && p.label != null && p.label!.trim().isNotEmpty) {
+        return p.label!.trim();
+      }
+    }
+    return 'PLAN $index';
+  }
+
+  SurveyProject withPlanPath(int index, String path, {int? nowMillis}) {
+    final now = nowMillis ?? DateTime.now().millisecondsSinceEpoch;
+    if (index == 1) {
+      return copyWith(plan1ImgPath: path, updatedAtMillis: now);
+    }
+    if (index == 2) {
+      return copyWith(plan2ImgPath: path, updatedAtMillis: now);
+    }
+    final nextExtras = <PlanSheet>[];
+    bool replaced = false;
+    for (final p in extraPlans) {
+      if (p.index == index) {
+        nextExtras.add(p.copyWith(imgPath: path));
+        replaced = true;
+      } else {
+        nextExtras.add(p);
+      }
+    }
+    if (!replaced) {
+      nextExtras.add(PlanSheet(
+        index: index,
+        imgPath: path,
+        label: planLabels[index],
+      ));
+    }
+    nextExtras.sort((a, b) => a.index.compareTo(b.index));
+    return copyWith(extraPlans: nextExtras, updatedAtMillis: now);
+  }
+
+  SurveyProject withPlanRemoved(int index, {int? nowMillis}) {
+    final now = nowMillis ?? DateTime.now().millisecondsSinceEpoch;
+    final nextLabels = Map<int, String>.from(planLabels)..remove(index);
+    if (index == 1) {
+      return copyWith(
+        clearPlan1ImgPath: true,
+        planLabels: nextLabels,
+        updatedAtMillis: now,
+      );
+    }
+    if (index == 2) {
+      return copyWith(
+        clearPlan2ImgPath: true,
+        planLabels: nextLabels,
+        updatedAtMillis: now,
+      );
+    }
+    final nextExtras = extraPlans.where((p) => p.index != index).toList();
+    return copyWith(
+      extraPlans: nextExtras,
+      planLabels: nextLabels,
+      updatedAtMillis: now,
+    );
+  }
+
+  SurveyProject withPlanLabel(int index, String label, {int? nowMillis}) {
+    final now = nowMillis ?? DateTime.now().millisecondsSinceEpoch;
+    final trimmed = label.trim();
+    final nextLabels = Map<int, String>.from(planLabels);
+    if (trimmed.isEmpty) {
+      nextLabels.remove(index);
+    } else {
+      nextLabels[index] = trimmed;
+    }
+    final nextExtras = extraPlans
+        .map((p) => p.index == index
+            ? p.copyWith(
+                label: trimmed.isEmpty ? null : trimmed,
+                clearLabel: trimmed.isEmpty,
+              )
+            : p)
+        .toList();
+    return copyWith(
+      planLabels: nextLabels,
+      extraPlans: nextExtras,
+      updatedAtMillis: now,
+    );
+  }
 
   SurveyProject copyWith({
     String? id,
@@ -1129,6 +1415,8 @@ class SurveyProject {
     bool clearPlan1ImgPath = false,
     String? plan2ImgPath,
     bool clearPlan2ImgPath = false,
+    List<PlanSheet>? extraPlans,
+    Map<int, String>? planLabels,
     SyncStatus? syncStatus,
     int? createdAtMillis,
     int? updatedAtMillis,
@@ -1147,6 +1435,8 @@ class SurveyProject {
           clearPlan1ImgPath ? null : (plan1ImgPath ?? this.plan1ImgPath),
       plan2ImgPath:
           clearPlan2ImgPath ? null : (plan2ImgPath ?? this.plan2ImgPath),
+      extraPlans: extraPlans ?? this.extraPlans,
+      planLabels: planLabels ?? this.planLabels,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAtMillis: createdAtMillis ?? this.createdAtMillis,
       updatedAtMillis: updatedAtMillis ?? this.updatedAtMillis,
@@ -1169,12 +1459,38 @@ class SurveyProject {
         'internalData': internalData?.toJson(),
         'plan1ImgPath': plan1ImgPath,
         'plan2ImgPath': plan2ImgPath,
+        'extraPlans': extraPlans.map((p) => p.toJson()).toList(),
+        'planLabels': {
+          for (final e in planLabels.entries) '${e.key}': e.value,
+        },
         'syncStatus': syncStatus.name,
         'createdAtMillis': createdAtMillis,
         'updatedAtMillis': updatedAtMillis,
       };
 
   factory SurveyProject.fromJson(Map<String, dynamic> json) {
+    final parsedExtras = <PlanSheet>[];
+    final rawExtras = json['extraPlans'];
+    if (rawExtras is List) {
+      for (final item in rawExtras) {
+        if (item is Map) {
+          final sheet = PlanSheet.fromJson(Map<String, dynamic>.from(item));
+          if (sheet.index >= 3 && sheet.imgPath.isNotEmpty) {
+            parsedExtras.add(sheet);
+          }
+        }
+      }
+    }
+    final parsedLabels = <int, String>{};
+    final rawLabels = json['planLabels'];
+    if (rawLabels is Map) {
+      rawLabels.forEach((k, v) {
+        final idx = int.tryParse('$k');
+        if (idx != null && idx >= 1 && v is String && v.trim().isNotEmpty) {
+          parsedLabels[idx] = v.trim();
+        }
+      });
+    }
     return SurveyProject(
       id: json['id'] as String? ?? 'proj_initial',
       projectTitle: json['projectTitle'] as String? ?? '',
@@ -1195,6 +1511,8 @@ class SurveyProject {
           : null,
       plan1ImgPath: json['plan1ImgPath'] as String?,
       plan2ImgPath: json['plan2ImgPath'] as String?,
+      extraPlans: parsedExtras,
+      planLabels: parsedLabels,
       syncStatus: SyncStatus.localOnly,
       createdAtMillis: (json['createdAtMillis'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,

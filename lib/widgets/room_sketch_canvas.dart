@@ -2,8 +2,9 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:rilievo_disto/services/crosshair_renderer.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
+import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
 import 'photo_preview_modal.dart';
 
@@ -15,6 +16,7 @@ class RoomSketchCanvas extends StatefulWidget {
   final ValueChanged<List<RoomSketchVertex>> onChangeVertices;
   final ValueChanged<String> onSelectWall;
   final VoidCallback onPickPhoto;
+  final ValueChanged<ImageSource>? onPickPhotoWithSource;
   final ValueChanged<({double zoom, double panX, double panY})>
       onUpdatePhotoTransform;
   final VoidCallback onClearPhoto;
@@ -28,6 +30,7 @@ class RoomSketchCanvas extends StatefulWidget {
     required this.onChangeVertices,
     required this.onSelectWall,
     required this.onPickPhoto,
+    this.onPickPhotoWithSource,
     required this.onUpdatePhotoTransform,
     required this.onClearPhoto,
   });
@@ -37,13 +40,29 @@ class RoomSketchCanvas extends StatefulWidget {
 }
 
 class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
+  static const double _minZoom = 0.5;
+  static const double _maxZoom = 6.0;
+
   int? _draggingVertexIdx;
   Offset? _dragFingerLocal;
   bool _isFreehandDrawing = false;
-  bool _isPanningPhoto = false;
-  bool _photoLocked = true;
+  bool _isPinchingOrPanningPhoto = false;
+  bool _photoLocked = false;
   bool _panPhotoToolActive = false;
-  Offset? _lastPanPos;
+  bool _canvasExpanded = false;
+
+  // Live transform state kept local during gestures for 60fps smoothness
+  double _liveZoom = 1.0;
+  double _livePanX = 0.0;
+  double _livePanY = 0.0;
+  bool _isGestureActive = false;
+
+  // Gesture baseline
+  double _startZoom = 1.0;
+  double _startPanX = 0.0;
+  double _startPanY = 0.0;
+  Offset _startFocalLocal = Offset.zero;
+
   List<Offset> _freehandStroke = [];
   ui.Image? _decodedPhoto;
   String? _decodedPhotoPath;
@@ -51,14 +70,44 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
   @override
   void initState() {
     super.initState();
+    _syncTransformFromRoom();
     _syncPhotoImage();
+  }
+
+  void _syncTransformFromRoom() {
+    _liveZoom = widget.room.photoZoom.clamp(_minZoom, _maxZoom).toDouble();
+    _livePanX = widget.room.photoPanX;
+    _livePanY = widget.room.photoPanY;
+  }
+
+  void _commitTransform({double? zoom, double? panX, double? panY}) {
+    final z = (zoom ?? _liveZoom).clamp(_minZoom, _maxZoom).toDouble();
+    final px = panX ?? _livePanX;
+    final py = panY ?? _livePanY;
+    setState(() {
+      _liveZoom = z;
+      _livePanX = px;
+      _livePanY = py;
+    });
+    widget.onUpdatePhotoTransform((zoom: z, panX: px, panY: py));
   }
 
   @override
   void didUpdateWidget(covariant RoomSketchCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.room.sketchPhotoPath != widget.room.sketchPhotoPath) {
+    final photoChanged =
+        oldWidget.room.sketchPhotoPath != widget.room.sketchPhotoPath;
+    if (photoChanged) {
+      _photoLocked = false;
       _syncPhotoImage();
+    }
+    if (!_isGestureActive &&
+        (oldWidget.room.id != widget.room.id ||
+            photoChanged ||
+            oldWidget.room.photoZoom != widget.room.photoZoom ||
+            oldWidget.room.photoPanX != widget.room.photoPanX ||
+            oldWidget.room.photoPanY != widget.room.photoPanY)) {
+      _syncTransformFromRoom();
     }
   }
 
@@ -75,11 +124,13 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     }
     if (path == _decodedPhotoPath && _decodedPhoto != null) return;
     final img = await decodeFileUiImage(path);
-    if (mounted) {
+    if (mounted && widget.room.sketchPhotoPath == path) {
       setState(() {
         _decodedPhoto = img;
         _decodedPhotoPath = path;
       });
+    } else {
+      img?.dispose();
     }
   }
 
@@ -162,15 +213,35 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     }
   }
 
-  void _onPanStart(DragStartDetails details, Size size) {
-    final pos = details.localPosition;
+  void _onScaleStart(ScaleStartDetails details, Size size) {
+    final pos = details.localFocalPoint;
     final verts = widget.room.sketchVertices;
     final isPhotoMode = widget.room.sketchMode == 'PHOTO';
+    final hasPhoto = widget.room.sketchPhotoPath != null &&
+        widget.room.sketchPhotoPath!.isNotEmpty &&
+        File(widget.room.sketchPhotoPath!).existsSync();
+
+    _isGestureActive = true;
+    _startZoom = _liveZoom;
+    _startPanX = _livePanX;
+    _startPanY = _livePanY;
+    _startFocalLocal = pos;
+
+    // Two-finger pinch-zoom & pan always moves the photo when unlocked
+    if (isPhotoMode && hasPhoto && !_photoLocked && details.pointerCount >= 2) {
+      setState(() {
+        _draggingVertexIdx = null;
+        _dragFingerLocal = null;
+        _isFreehandDrawing = false;
+        _isPinchingOrPanningPhoto = true;
+      });
+      return;
+    }
 
     if (!(isPhotoMode && _panPhotoToolActive && !_photoLocked) &&
         !widget.isClosed) {
       int? hitIdx;
-      double bestDist = 30.0;
+      double bestDist = 32.0;
       for (int i = 0; i < verts.length; i++) {
         final vx = (verts[i].xPct / 100.0) * size.width;
         final vy = (verts[i].yPct / 100.0) * size.height;
@@ -188,16 +259,15 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
           _draggingVertexIdx = hitIdx;
           _dragFingerLocal = pos;
           _isFreehandDrawing = false;
-          _isPanningPhoto = false;
+          _isPinchingOrPanningPhoto = false;
         });
         return;
       }
     }
 
-    if (isPhotoMode && !_photoLocked) {
+    if (isPhotoMode && hasPhoto && !_photoLocked) {
       setState(() {
-        _isPanningPhoto = true;
-        _lastPanPos = pos;
+        _isPinchingOrPanningPhoto = true;
       });
       return;
     }
@@ -210,8 +280,31 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     }
   }
 
-  void _onPanUpdate(DragUpdateDetails details, Size size) {
-    final pos = details.localPosition;
+  void _onScaleUpdate(ScaleUpdateDetails details, Size size) {
+    final pos = details.localFocalPoint;
+    final isPhotoMode = widget.room.sketchMode == 'PHOTO';
+    final hasPhoto = widget.room.sketchPhotoPath != null &&
+        widget.room.sketchPhotoPath!.isNotEmpty &&
+        File(widget.room.sketchPhotoPath!).existsSync();
+
+    // Seamlessly switch to two-finger photo pinch if a second finger lands
+    if (isPhotoMode &&
+        hasPhoto &&
+        !_photoLocked &&
+        details.pointerCount >= 2 &&
+        !_isPinchingOrPanningPhoto) {
+      setState(() {
+        _draggingVertexIdx = null;
+        _dragFingerLocal = null;
+        _isFreehandDrawing = false;
+        _isPinchingOrPanningPhoto = true;
+        _startZoom = _liveZoom;
+        _startPanX = _livePanX;
+        _startPanY = _livePanY;
+        _startFocalLocal = pos;
+      });
+    }
+
     if (_draggingVertexIdx != null) {
       final idx = _draggingVertexIdx!;
       final xPct =
@@ -225,15 +318,21 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       return;
     }
 
-    if (_isPanningPhoto && _lastPanPos != null) {
-      final dx = pos.dx - _lastPanPos!.dx;
-      final dy = pos.dy - _lastPanPos!.dy;
-      _lastPanPos = pos;
-      widget.onUpdatePhotoTransform((
-        zoom: widget.room.photoZoom,
-        panX: widget.room.photoPanX + dx,
-        panY: widget.room.photoPanY + dy,
-      ));
+    if (_isPinchingOrPanningPhoto) {
+      final center = Offset(size.width / 2.0, size.height / 2.0);
+      final nextZoom =
+          (_startZoom * details.scale).clamp(_minZoom, _maxZoom).toDouble();
+      final ratio = _startZoom > 0 ? nextZoom / _startZoom : 1.0;
+      // Keep the image point under _startFocalLocal pinned to current focal point
+      final nextPanX = (pos.dx - center.dx) -
+          ratio * ((_startFocalLocal.dx - center.dx) - _startPanX);
+      final nextPanY = (pos.dy - center.dy) -
+          ratio * ((_startFocalLocal.dy - center.dy) - _startPanY);
+      setState(() {
+        _liveZoom = nextZoom;
+        _livePanX = nextPanX;
+        _livePanY = nextPanY;
+      });
       return;
     }
 
@@ -242,7 +341,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     }
   }
 
-  void _onPanEnd(DragEndDetails details, Size size) {
+  void _onScaleEnd(ScaleEndDetails details, Size size) {
+    final wasPhotoGesture = _isPinchingOrPanningPhoto;
     if (_isFreehandDrawing && _freehandStroke.length >= 8) {
       final normalized = normalizeFreehandStrokeToVertices(
         _freehandStroke.map((o) => Point2D(o.dx, o.dy)).toList(),
@@ -253,14 +353,26 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
         widget.onChangeVertices(_relabeled(normalized));
       }
     }
+    _isGestureActive = false;
     setState(() {
       _draggingVertexIdx = null;
       _dragFingerLocal = null;
       _isFreehandDrawing = false;
-      _isPanningPhoto = false;
-      _lastPanPos = null;
+      _isPinchingOrPanningPhoto = false;
       _freehandStroke = [];
     });
+    if (wasPhotoGesture) {
+      _commitTransform();
+    }
+  }
+
+  void _onDoubleTapPhoto(Size size) {
+    if (widget.room.sketchMode != 'PHOTO' || _photoLocked) return;
+    if ((_liveZoom - 1.0).abs() > 0.15) {
+      _commitTransform(zoom: 1.0, panX: 0.0, panY: 0.0);
+    } else {
+      _commitTransform(zoom: 2.2, panX: _livePanX, panY: _livePanY);
+    }
   }
 
   void _handleTapDown(TapDownDetails details, Size size) {
@@ -337,72 +449,63 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                   : null,
             ),
             if (isPhotoMode) ...[
-              _SmallToolBtn(
-                icon: _panPhotoToolActive
-                    ? Icons.pan_tool_outlined
-                    : Icons.gps_fixed,
-                label: _panPhotoToolActive ? 'Sposta foto' : 'Vertici',
-                accent: _panPhotoToolActive,
-                onTap: _photoLocked
-                    ? null
-                    : () => setState(
-                        () => _panPhotoToolActive = !_panPhotoToolActive),
-              ),
-              _SmallToolBtn(
-                icon: Icons.photo_camera_outlined,
-                label: hasPhoto ? 'Cambia Foto' : 'Carica Foto',
-                accent: !hasPhoto,
-                onTap: widget.isClosed ? null : widget.onPickPhoto,
-              ),
-              if (hasPhoto) ...[
+              if (!hasPhoto) ...[
                 _SmallToolBtn(
-                  icon: Icons.zoom_in,
-                  label: '${widget.room.photoZoom.toStringAsFixed(1)}x +',
-                  onTap: _photoLocked
+                  icon: Icons.camera_alt_outlined,
+                  label: 'Fotocamera',
+                  accent: true,
+                  onTap: widget.isClosed
                       ? null
-                      : () => widget.onUpdatePhotoTransform((
-                            zoom: (widget.room.photoZoom + 0.25)
-                                .clamp(0.5, 4.0)
-                                .toDouble(),
-                            panX: widget.room.photoPanX,
-                            panY: widget.room.photoPanY,
-                          )),
+                      : () => widget.onPickPhotoWithSource != null
+                          ? widget.onPickPhotoWithSource!(ImageSource.camera)
+                          : widget.onPickPhoto(),
                 ),
                 _SmallToolBtn(
-                  icon: Icons.zoom_out,
-                  label: 'Zoom -',
+                  icon: Icons.photo_library_outlined,
+                  label: 'Galleria',
+                  accent: true,
+                  onTap: widget.isClosed
+                      ? null
+                      : () => widget.onPickPhotoWithSource != null
+                          ? widget.onPickPhotoWithSource!(ImageSource.gallery)
+                          : widget.onPickPhoto(),
+                ),
+              ] else ...[
+                _SmallToolBtn(
+                  icon: _panPhotoToolActive
+                      ? Icons.pan_tool_outlined
+                      : Icons.gps_fixed,
+                  label: _panPhotoToolActive ? 'Sposta foto' : 'Vertici',
+                  accent: _panPhotoToolActive,
                   onTap: _photoLocked
                       ? null
-                      : () => widget.onUpdatePhotoTransform((
-                            zoom: (widget.room.photoZoom - 0.25)
-                                .clamp(0.5, 4.0)
-                                .toDouble(),
-                            panX: widget.room.photoPanX,
-                            panY: widget.room.photoPanY,
-                          )),
+                      : () => setState(
+                          () => _panPhotoToolActive = !_panPhotoToolActive),
                 ),
-                if (widget.room.photoZoom != 1.0 ||
-                    widget.room.photoPanX != 0.0 ||
-                    widget.room.photoPanY != 0.0)
-                  _SmallToolBtn(
-                    icon: Icons.refresh,
-                    label: '1.0x',
-                    onTap: _photoLocked
-                        ? null
-                        : () => widget.onUpdatePhotoTransform(
-                            (zoom: 1.0, panX: 0.0, panY: 0.0)),
-                  ),
                 _SmallToolBtn(
                   icon: _photoLocked ? Icons.lock : Icons.lock_open,
-                  label: _photoLocked ? 'Foto bloccata' : 'Blocca foto',
+                  label: _photoLocked ? 'Sblocca' : 'Blocca',
                   onTap: () => setState(() {
                     _photoLocked = !_photoLocked;
                     if (_photoLocked) _panPhotoToolActive = false;
                   }),
                 ),
                 _SmallToolBtn(
+                  icon: Icons.photo_camera_outlined,
+                  label: 'Cambia',
+                  onTap: widget.isClosed ? null : widget.onPickPhoto,
+                ),
+                _SmallToolBtn(
+                  icon: _canvasExpanded
+                      ? Icons.unfold_less
+                      : Icons.unfold_more,
+                  label: _canvasExpanded ? 'Riduci' : 'Espandi',
+                  onTap: () =>
+                      setState(() => _canvasExpanded = !_canvasExpanded),
+                ),
+                _SmallToolBtn(
                   icon: Icons.open_in_full,
-                  label: 'Zoom foto',
+                  label: 'Schermo intero',
                   onTap: () => showPhotoPreviewModal(
                     context,
                     imagePath: widget.room.sketchPhotoPath!,
@@ -413,16 +516,111 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
             ],
           ],
         ),
+        if (isPhotoMode && hasPhoto) ...[
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF28231E) : const Color(0xFFF1EFEA),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isDark
+                    ? const Color(0xFF3A342E)
+                    : const Color(0xFFD6D1C7),
+              ),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                  tooltip: 'Riduci zoom',
+                  onPressed: _photoLocked
+                      ? null
+                      : () => _commitTransform(zoom: _liveZoom - 0.25),
+                  icon: const Icon(Icons.zoom_out, size: 18),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: const Color(0xFFE30613),
+                      thumbColor: const Color(0xFFE30613),
+                      trackHeight: 3.5,
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 7),
+                      overlayShape:
+                          const RoundSliderOverlayShape(overlayRadius: 14),
+                    ),
+                    child: Slider(
+                      value: _liveZoom.clamp(_minZoom, _maxZoom),
+                      min: _minZoom,
+                      max: _maxZoom,
+                      onChanged: _photoLocked
+                          ? null
+                          : (v) => setState(() => _liveZoom = v),
+                      onChangeEnd: _photoLocked
+                          ? null
+                          : (v) => _commitTransform(zoom: v),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                  tooltip: 'Aumenta zoom',
+                  onPressed: _photoLocked
+                      ? null
+                      : () => _commitTransform(zoom: _liveZoom + 0.25),
+                  icon: const Icon(Icons.zoom_in, size: 18),
+                ),
+                const SizedBox(width: 2),
+                Text(
+                  '${_liveZoom.toStringAsFixed(1)}x',
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if ((_liveZoom - 1.0).abs() > 0.01 ||
+                    _livePanX.abs() > 0.5 ||
+                    _livePanY.abs() > 0.5) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 30, minHeight: 30),
+                    tooltip: 'Centra e ripristina zoom',
+                    onPressed: _photoLocked
+                        ? null
+                        : () => _commitTransform(
+                              zoom: 1.0,
+                              panX: 0.0,
+                              panY: 0.0,
+                            ),
+                    icon: const Icon(Icons.center_focus_strong, size: 17),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
 
         // Interactive Canvas + Precision Magnifying Loupe
         LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth;
-            const height = 285.0;
+            final height = _canvasExpanded ? 460.0 : 295.0;
             final size = Size(width, height);
 
-            return Container(
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
               height: height,
               decoration: BoxDecoration(
                 color:
@@ -437,18 +635,19 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
               clipBehavior: Clip.antiAlias,
               child: GestureDetector(
                 onTapDown: (d) => _handleTapDown(d, size),
-                onPanStart: (d) => _onPanStart(d, size),
-                onPanUpdate: (d) => _onPanUpdate(d, size),
-                onPanEnd: (d) => _onPanEnd(d, size),
+                onDoubleTap:
+                    isPhotoMode && hasPhoto ? () => _onDoubleTapPhoto(size) : null,
+                onScaleStart: (d) => _onScaleStart(d, size),
+                onScaleUpdate: (d) => _onScaleUpdate(d, size),
+                onScaleEnd: (d) => _onScaleEnd(d, size),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     if (isPhotoMode && hasPhoto)
                       Transform.translate(
-                        offset: Offset(
-                            widget.room.photoPanX, widget.room.photoPanY),
+                        offset: Offset(_livePanX, _livePanY),
                         child: Transform.scale(
-                          scale: widget.room.photoZoom,
+                          scale: _liveZoom,
                           child: Image.file(
                             File(widget.room.sketchPhotoPath!),
                             fit: BoxFit.contain,
@@ -457,24 +656,80 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                       ),
                     if (isPhotoMode && !hasPhoto)
                       Center(
-                        child: TextButton.icon(
-                          onPressed: widget.isClosed ? null : widget.onPickPhoto,
-                          icon: const Icon(Icons.add_a_photo_outlined),
-                          label: const Text(
-                              'Tocca per caricare foto della stanza'),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.add_photo_alternate_outlined,
+                                size: 34,
+                                color: Color(0xFF64748B),
+                              ),
+                              const SizedBox(height: 8),
+                              const Text(
+                                'Carica planimetria o foto del vano',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: const Color(0xFFE30613),
+                                    ),
+                                    onPressed: widget.isClosed
+                                        ? null
+                                        : () => widget.onPickPhotoWithSource !=
+                                                null
+                                            ? widget.onPickPhotoWithSource!(
+                                                ImageSource.camera)
+                                            : widget.onPickPhoto(),
+                                    icon: const Icon(Icons.camera_alt_outlined,
+                                        size: 16),
+                                    label: const Text('Fotocamera'),
+                                  ),
+                                  FilledButton.tonalIcon(
+                                    onPressed: widget.isClosed
+                                        ? null
+                                        : () => widget.onPickPhotoWithSource !=
+                                                null
+                                            ? widget.onPickPhotoWithSource!(
+                                                ImageSource.gallery)
+                                            : widget.onPickPhoto(),
+                                    icon: const Icon(
+                                        Icons.photo_library_outlined,
+                                        size: 16),
+                                    label: const Text('Galleria'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    CustomPaint(
-                      painter: _RoomSketchPainter(
-                        room: widget.room,
-                        activeWallId: widget.activeWallId,
-                        draggingIdx: _draggingVertexIdx,
-                        dragFingerLocal: _dragFingerLocal,
-                        freehandStroke: _freehandStroke,
-                        isDarkTheme: isDark,
-                        decodedPhoto: isPhotoMode ? _decodedPhoto : null,
+                    if (!isPhotoMode || hasPhoto)
+                      CustomPaint(
+                        painter: _RoomSketchPainter(
+                          room: widget.room,
+                          activeWallId: widget.activeWallId,
+                          draggingIdx: _draggingVertexIdx,
+                          dragFingerLocal: _dragFingerLocal,
+                          freehandStroke: _freehandStroke,
+                          isDarkTheme: isDark,
+                          decodedPhoto: isPhotoMode ? _decodedPhoto : null,
+                          photoZoom: _liveZoom,
+                          photoPanX: _livePanX,
+                          photoPanY: _livePanY,
+                        ),
                       ),
-                    ),
                     // Bottom helper strip
                     Positioned(
                       left: 8,
@@ -499,11 +754,15 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                           child: Text(
                             _isFreehandDrawing
                                 ? 'Rilascia il dito per normalizzare la stanza'
-                                : (isPhotoMode && _photoLocked)
-                                    ? 'Foto bloccata · Trascina i vertici con la lente 2.8x'
-                                    : (isPhotoMode && !_photoLocked && _panPhotoToolActive)
-                                        ? 'Trascina la foto per centrare la stanza · Usa +/- per zoom'
-                                        : 'Trascina un vertice: apparirà la lente millimetrica 2.8x',
+                                : (isPhotoMode && !hasPhoto)
+                                    ? 'Scegli Fotocamera o Galleria per iniziare'
+                                    : (isPhotoMode && _photoLocked)
+                                        ? 'Foto bloccata · Premi Sblocca per spostare/zoomare'
+                                        : (isPhotoMode && _panPhotoToolActive)
+                                            ? 'Trascina o pizzica con 2 dita per spostare/zoomare'
+                                            : isPhotoMode
+                                                ? 'Pizzica 2 dita per zoom · Trascina sfondo o vertici (lente 2.8x)'
+                                                : 'Trascina un vertice: apparirà la lente millimetrica 2.8x',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -536,6 +795,9 @@ class _RoomSketchPainter extends CustomPainter {
   final List<Offset> freehandStroke;
   final bool isDarkTheme;
   final ui.Image? decodedPhoto;
+  final double photoZoom;
+  final double photoPanX;
+  final double photoPanY;
 
   _RoomSketchPainter({
     required this.room,
@@ -545,6 +807,9 @@ class _RoomSketchPainter extends CustomPainter {
     required this.freehandStroke,
     required this.isDarkTheme,
     required this.decodedPhoto,
+    required this.photoZoom,
+    required this.photoPanX,
+    required this.photoPanY,
   });
 
   @override
@@ -749,7 +1014,11 @@ class _RoomSketchPainter extends CustomPainter {
     const loupeRadius = 56.0;
     const loupeZoom = 2.8;
     final placeBelow = dragPt.dy < 120;
-    final loupeCx = dragPt.dx.clamp(loupeRadius + 8, size.width - loupeRadius - 8);
+    const minCx = loupeRadius + 8;
+    final maxCx = size.width - loupeRadius - 8;
+    final loupeCx = maxCx <= minCx
+        ? size.width / 2
+        : dragPt.dx.clamp(minCx, maxCx).toDouble();
     final loupeCy = placeBelow
         ? math.min(size.height - loupeRadius - 8, dragPt.dy + 86)
         : math.max(loupeRadius + 8, dragPt.dy - 86);
@@ -803,9 +1072,9 @@ class _RoomSketchPainter extends CustomPainter {
       final dy = (size.height - drawH) / 2.0;
 
       canvas.save();
-      canvas.translate(room.photoPanX, room.photoPanY);
+      canvas.translate(photoPanX, photoPanY);
       canvas.translate(size.width / 2, size.height / 2);
-      canvas.scale(room.photoZoom);
+      canvas.scale(photoZoom);
       canvas.translate(-size.width / 2, -size.height / 2);
       canvas.drawImageRect(
         decodedPhoto!,

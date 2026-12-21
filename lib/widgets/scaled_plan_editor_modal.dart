@@ -485,7 +485,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(
-            'Disegno in scala · ${_room.name}',
+            'Pianta · ${_room.name}',
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
           leading: IconButton(
@@ -971,7 +971,7 @@ class _ScaledPlanPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     // Metric architectural background grid (0.5m minor, 1.0m major)
-    final stepM = 0.5;
+    const stepM = 0.5;
     final minorPaint = Paint()
       ..color = const Color(0xFF94A3B8).withAlpha(32)
       ..strokeWidth = 0.7;

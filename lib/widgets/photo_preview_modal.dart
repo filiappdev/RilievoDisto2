@@ -5,6 +5,8 @@ Future<void> showPhotoPreviewModal(
   BuildContext context, {
   required String imagePath,
   required String title,
+  VoidCallback? onEditPin,
+  String editPinLabel = 'Sposta pin',
 }) {
   return showDialog<void>(
     context: context,
@@ -13,6 +15,8 @@ Future<void> showPhotoPreviewModal(
     builder: (_) => PhotoPreviewModal(
       imagePath: imagePath,
       title: title,
+      onEditPin: onEditPin,
+      editPinLabel: editPinLabel,
     ),
   );
 }
@@ -20,11 +24,15 @@ Future<void> showPhotoPreviewModal(
 class PhotoPreviewModal extends StatefulWidget {
   final String imagePath;
   final String title;
+  final VoidCallback? onEditPin;
+  final String editPinLabel;
 
   const PhotoPreviewModal({
     super.key,
     required this.imagePath,
     required this.title,
+    this.onEditPin,
+    this.editPinLabel = 'Sposta pin',
   });
 
   @override
@@ -46,7 +54,8 @@ class _PhotoPreviewModalState extends State<PhotoPreviewModal> {
     final clamped = nextScale.clamp(1.0, 5.0).toDouble();
     setState(() {
       _currentScale = clamped;
-      _transformController.value = Matrix4.identity()..scale(clamped);
+      _transformController.value =
+          Matrix4.diagonal3Values(clamped, clamped, 1.0);
     });
   }
 
@@ -92,6 +101,30 @@ class _PhotoPreviewModalState extends State<PhotoPreviewModal> {
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
           actions: [
+            if (widget.onEditPin != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF6E8B6B),
+                    foregroundColor: Colors.white,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onEditPin!();
+                  },
+                  icon: const Icon(Icons.open_with, size: 15),
+                  label: Text(
+                    widget.editPinLabel,
+                    style: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
             IconButton(
               onPressed: () => _setScale(_currentScale - 0.5),
               tooltip: 'Riduci zoom',
