@@ -326,5 +326,5 @@ Uint8List buildXlsxWorkbookBytes(List<XlsxWorksheetData> sheets) {
   );
 
   final encoded = ZipEncoder().encode(archive);
-  return Uint8List.fromList(encoded ?? const <int>[]);
+  return Uint8List.fromList(encoded);
 }

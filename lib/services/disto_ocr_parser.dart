@@ -49,10 +49,14 @@ class DistoLcdBounds {
   /// - soft-key bar:   ~88% .. 95% (< | DIST | >)
   /// Added slight tilt margin so ±8° angled shots keep every digit intact.
   DistoLcdBounds get activeReadingBand {
-    final y0 = (top + height * 0.57).clamp(0.0, 0.96);
-    final y1 = (top + height * 0.89).clamp(math.min(1.0, y0 + 0.06), 1.0);
-    final x0 = (left - width * 0.03).clamp(0.0, 0.90);
-    final x1 = (right + width * 0.03).clamp(math.min(1.0, x0 + 0.10), 1.0);
+    final y0 = (top + height * 0.57).clamp(0.0, 0.96).toDouble();
+    final y1 = (top + height * 0.89)
+        .clamp(math.min(1.0, y0 + 0.06), 1.0)
+        .toDouble();
+    final x0 = (left - width * 0.03).clamp(0.0, 0.90).toDouble();
+    final x1 = (right + width * 0.03)
+        .clamp(math.min(1.0, x0 + 0.10), 1.0)
+        .toDouble();
     return DistoLcdBounds(left: x0, top: y0, right: x1, bottom: y1);
   }
 
@@ -63,10 +67,14 @@ class DistoLcdBounds {
   /// Slight horizontal/vertical padding protects tilted shots and 3-digit
   /// readings (e.g. `100.000m`) touching the LCD border.
   DistoLcdBounds get classicActiveReadingBand {
-    final y0 = (top + height * 0.50).clamp(0.0, 0.95);
-    final y1 = (bottom + height * 0.04).clamp(math.min(1.0, y0 + 0.04), 1.0);
-    final x0 = (left - width * 0.03).clamp(0.0, 0.90);
-    final x1 = (right + width * 0.03).clamp(math.min(1.0, x0 + 0.08), 1.0);
+    final y0 = (top + height * 0.50).clamp(0.0, 0.95).toDouble();
+    final y1 = (bottom + height * 0.04)
+        .clamp(math.min(1.0, y0 + 0.04), 1.0)
+        .toDouble();
+    final x0 = (left - width * 0.03).clamp(0.0, 0.90).toDouble();
+    final x1 = (right + width * 0.03)
+        .clamp(math.min(1.0, x0 + 0.08), 1.0)
+        .toDouble();
     return DistoLcdBounds(left: x0, top: y0, right: x1, bottom: y1);
   }
 }
@@ -340,9 +348,7 @@ class DistoOcrParser {
     // default missing-dot recovery to 3 decimal digits.
     final targetDecimalsForRecovery = expectedDecimals ?? 3;
 
-    if (targetDecimalsForRecovery != null &&
-        targetDecimalsForRecovery >= 2 &&
-        targetDecimalsForRecovery <= 4) {
+    if (targetDecimalsForRecovery >= 2 && targetDecimalsForRecovery <= 4) {
       for (final tok in rawIntegers) {
         final recovered = _recoverDecimalDot(tok.value, targetDecimalsForRecovery);
         if (recovered != null) {

@@ -163,11 +163,14 @@ void drawCrosshairOverlay(
   final pillH = tp.height + padY * 2;
   final pinRadius = targetDiameter * 0.52;
   final desiredTop = cy - pinRadius - pillH - 6;
-  final topY = desiredTop < 6
-      ? (cy + pinRadius + 6).clamp(6.0, math.max(6.0, size.height - pillH - 6))
-      : desiredTop;
-  final leftX =
-      (cx - pillW / 2).clamp(6.0, math.max(6.0, size.width - pillW - 6));
+  final topY = (desiredTop < 6
+          ? (cy + pinRadius + 6)
+              .clamp(6.0, math.max(6.0, size.height - pillH - 6))
+          : desiredTop)
+      .toDouble();
+  final leftX = (cx - pillW / 2)
+      .clamp(6.0, math.max(6.0, size.width - pillW - 6))
+      .toDouble();
 
   final rect = RRect.fromRectAndRadius(
     Rect.fromLTWH(leftX, topY, pillW, pillH),

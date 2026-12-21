@@ -44,9 +44,11 @@ Future<void> shareBuildingDxf(SurveyProject project) async {
   final base = sanitizeFileName(project.projectTitle);
   final file = File('${dir.path}/${base}_planimetria.dxf');
   await file.writeAsString(content, flush: true);
-  await Share.shareXFiles(
-    [XFile(file.path)],
-    text: 'Planimetria DXF - ${project.projectTitle}',
+  await SharePlus.instance.share(
+    ShareParams(
+      files: [XFile(file.path)],
+      text: 'Planimetria DXF - ${project.projectTitle}',
+    ),
   );
 }
 
@@ -771,25 +773,33 @@ Future<void> shareExportFormat(
     final bytes = await buildProjectXlsxBytes(project, points);
     final file = File('${dir.path}/$base.xlsx');
     await file.writeAsBytes(bytes, flush: true);
-    await Share.shareXFiles([XFile(file.path)], text: 'Export Excel $base');
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Export Excel $base'),
+    );
     return;
   }
   if (fmt == 'JSON') {
     final file = File('${dir.path}/$base.json');
     await file.writeAsString(buildProjectJsonString(project, points));
-    await Share.shareXFiles([XFile(file.path)], text: 'Export JSON $base');
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Export JSON $base'),
+    );
     return;
   }
   if (fmt == 'CSV') {
     final file = File('${dir.path}/$base.csv');
     await file.writeAsString(buildProjectCsvString(project, points));
-    await Share.shareXFiles([XFile(file.path)], text: 'Export CSV $base');
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Export CSV $base'),
+    );
     return;
   }
   if (fmt == 'PYTHON') {
     final file = File('${dir.path}/${base}_analisi.py');
     await file.writeAsString(buildPythonScriptString(project, points));
-    await Share.shareXFiles([XFile(file.path)], text: 'Script Python $base');
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Script Python $base'),
+    );
     return;
   }
 
@@ -888,12 +898,12 @@ Future<void> shareExportFormat(
   }
 
   final zipData = ZipEncoder().encode(archive);
-  if (zipData != null) {
-    final file = File('${dir.path}/${base}_pacchetto_completo.zip');
-    await file.writeAsBytes(zipData, flush: true);
-    await Share.shareXFiles(
-      [XFile(file.path)],
+  final file = File('${dir.path}/${base}_pacchetto_completo.zip');
+  await file.writeAsBytes(zipData, flush: true);
+  await SharePlus.instance.share(
+    ShareParams(
+      files: [XFile(file.path)],
       text: 'Pacchetto ZIP completo $base',
-    );
-  }
+    ),
+  );
 }

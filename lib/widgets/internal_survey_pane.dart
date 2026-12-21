@@ -647,7 +647,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             mainAxisSize: MainAxisSize.min,
             children: [
               DropdownButtonFormField<String>(
-                value: fromId,
+                initialValue: fromId,
                 decoration: const InputDecoration(
                   labelText: 'Da vano',
                   border: OutlineInputBorder(),
@@ -662,7 +662,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                value: toId,
+                initialValue: toId,
                 decoration: const InputDecoration(
                   labelText: 'A vano',
                   border: OutlineInputBorder(),
@@ -707,10 +707,14 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                   backgroundColor: const Color(0xFFE30613)),
               onPressed: () {
                 if (fromId == toId) return;
+                final fromRoom = rooms.firstWhere(
+                  (r) => r.id == fromId,
+                  orElse: () => rooms.first,
+                );
                 Navigator.of(ctx).pop(
                   RoomPassage(
                     id: makeInternalId('pass'),
-                    floorId: activeFloor.id,
+                    floorId: fromRoom.floorId,
                     fromRoomId: fromId,
                     toRoomId: toId,
                     openingLabel: labelCtrl.text.trim().isEmpty
