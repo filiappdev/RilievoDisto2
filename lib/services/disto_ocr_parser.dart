@@ -918,7 +918,10 @@ class DistoOcrParser {
     }
     return buf
         .toString()
-        .replaceAll(RegExp(r'(\d)\s*\.\s*(\d)'), r'$1.$2')
+        .replaceAllMapped(
+          RegExp(r'(\d)\s*\.\s*(\d)'),
+          (m) => '${m[1]}.${m[2]}',
+        )
         .replaceAll(RegExp(r'\s+'), '')
         .trim();
   }

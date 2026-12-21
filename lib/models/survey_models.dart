@@ -126,7 +126,10 @@ String? extractNumericMeasureFromText(String raw) {
       .replaceAll(',', '.')
       .replaceAll('·', '.')
       .replaceAll('•', '.')
-      .replaceAll(RegExp(r'(\d)\s*\.\s*(\d)'), r'$1.$2');
+      .replaceAllMapped(
+        RegExp(r'(\d)\s*\.\s*(\d)'),
+        (m) => '${m[1]}.${m[2]}',
+      );
   final m = RegExp(r'\b\d{1,3}\.\d{1,4}\b').firstMatch(normalized) ??
       RegExp(r'\d{1,3}\.\d{1,4}').firstMatch(normalized);
   if (m == null) return null;
