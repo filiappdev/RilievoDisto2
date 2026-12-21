@@ -144,6 +144,22 @@ jobs:
               else:
                   gtxt = re.sub(r'^\s*ndkVersion\s*=?\s*flutter\.ndkVersion\s*\n', '', gtxt, flags=re.MULTILINE)
                   print(f"Removed flutter.ndkVersion from {gradle_file}")
+              if "proguard-rules.pro" not in gtxt:
+                  if gradle_file.suffix == ".kts":
+                      gtxt = re.sub(
+                          r'(release\s*\{\s*\n)',
+                          r'\1            proguardFiles(\n                getDefaultProguardFile("proguard-android-optimize.txt"),\n                "proguard-rules.pro",\n            )\n',
+                          gtxt,
+                          count=1,
+                      )
+                  else:
+                      gtxt = re.sub(
+                          r'(release\s*\{\s*\n)',
+                          r"\1            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'\n",
+                          gtxt,
+                          count=1,
+                      )
+                  print(f"Added proguard-rules.pro to {gradle_file}")
               gradle_file.write_text(gtxt, encoding="utf-8")
 
           if installed_ndk:
@@ -312,7 +328,13 @@ jobs:
         run: |
           TS="$(date +%s)"
           echo "Building version 1.0.${TS}+${TS}"
-          flutter build apk --release --build-name="1.0.${TS}" --build-number="${TS}"
+          if ! flutter build apk --release --build-name="1.0.${TS}" --build-number="${TS}"; then
+            if [ -f build/app/outputs/mapping/release/missing_rules.txt ]; then
+              echo "=== R8 missing_rules.txt ==="
+              cat build/app/outputs/mapping/release/missing_rules.txt
+            fi
+            exit 1
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
