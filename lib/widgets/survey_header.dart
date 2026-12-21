@@ -34,31 +34,51 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
 
     return AppBar(
       automaticallyImplyLeading: false,
-      backgroundColor: const Color(0xFF1C1E22),
+      backgroundColor: const Color(0xFFA6A6A6),
       surfaceTintColor: Colors.transparent,
-      foregroundColor: Colors.white,
+      foregroundColor: const Color(0xFF1C1E22),
       elevation: 3,
-      shadowColor: Colors.black54,
+      shadowColor: Colors.black38,
       toolbarHeight: 56,
       titleSpacing: 12,
       systemOverlayStyle: const SystemUiOverlayStyle(
-        statusBarColor: Color(0xFF1C1E22),
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
+        statusBarColor: Color(0xFFA6A6A6),
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+      ),
+      flexibleSpace: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color(0xFFB9B9B9),
+              Color(0xFFA6A6A6),
+              Color(0xFF939393),
+            ],
+          ),
+        ),
+        child: Image.asset(
+          'assets/header_brushed_metal.png',
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        ),
       ),
       title: Row(
         children: [
           Container(
-            width: 36,
-            height: 36,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: Colors.white,
+              color: const Color(0xFF445461),
               border: Border.all(color: Colors.white70, width: 1.5),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFFE30613).withAlpha(90),
-                  blurRadius: 8,
+                  color: Colors.black.withAlpha(65),
+                  blurRadius: 6,
                   offset: const Offset(0, 2),
                 ),
               ],
@@ -66,7 +86,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
             clipBehavior: Clip.antiAlias,
             child: Image.asset(
               'assets/app_icon.png',
-              fit: BoxFit.contain,
+              fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => Container(
                 decoration: const BoxDecoration(
                   gradient: RadialGradient(
@@ -97,7 +117,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: Colors.white,
+                    color: Color(0xFF181A1D),
                     fontSize: 17,
                     fontWeight: FontWeight.w800,
                     height: 1.15,
@@ -108,9 +128,9 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: Color(0xFFCBD5E1),
+                    color: Color(0xFF2D3138),
                     fontSize: 11,
-                    fontWeight: FontWeight.w500,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -121,19 +141,21 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
       actions: [
         IconButton(
           onPressed: onOpenProjectsManager,
-          icon: const Icon(Icons.folder_outlined, color: Colors.white70, size: 22),
+          icon: const Icon(Icons.folder_outlined,
+              color: Color(0xFF181A1D), size: 22),
           tooltip: 'Archivio Progetti',
         ),
         IconButton(
           onPressed: onOpenSettings,
-          icon: const Icon(Icons.settings_outlined, color: Colors.white70, size: 22),
+          icon: const Icon(Icons.settings_outlined,
+              color: Color(0xFF181A1D), size: 22),
           tooltip: 'Impostazioni e versione',
         ),
         IconButton(
           onPressed: onToggleTheme,
           icon: Icon(
             isDarkTheme ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
-            color: Colors.white70,
+            color: const Color(0xFF181A1D),
             size: 22,
           ),
           tooltip: isDarkTheme ? 'Tema chiaro' : 'Tema scuro',
@@ -337,9 +359,7 @@ class _SurveyHeaderState extends State<SurveyHeader> {
     final titleDisplay = widget.activeProject.projectTitle.trim().isEmpty
         ? 'Cantiere'
         : widget.activeProject.projectTitle.trim();
-    final loadedPlansCount =
-        (widget.activeProject.plan1ImgPath != null ? 1 : 0) +
-            (widget.activeProject.plan2ImgPath != null ? 1 : 0);
+    final loadedPlansCount = widget.activeProject.activePlans.length;
 
     return Container(
       decoration: BoxDecoration(
@@ -374,7 +394,7 @@ class _SurveyHeaderState extends State<SurveyHeader> {
                         Expanded(
                           child: Text(
                             '$titleDisplay · ${isInterno ? "Interno" : "Esterno"} · ${widget.activeProject.distoModel.shortLabel}'
-                            '${!isInterno ? " · Plan $loadedPlansCount/2" : ""}',
+                            '${!isInterno ? " · Plan $loadedPlansCount" : ""}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -848,25 +868,39 @@ class _SurveyHeaderState extends State<SurveyHeader> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Planimetria 1 & 2 rows
-                  _PlanimetriaHeaderRow(
-                    label: 'Carica planimetria 1',
-                    planNumber: 1,
-                    imagePath: widget.activeProject.plan1ImgPath,
-                    photoSource: widget.photoSource,
-                    disabled: isClosed,
-                    onCapture: () => widget.onCapturePlan(1),
-                    onRemove: () => widget.onRemovePlan(1),
-                  ),
-                  const SizedBox(height: 6),
-                  _PlanimetriaHeaderRow(
-                    label: 'Carica planimetria 2',
-                    planNumber: 2,
-                    imagePath: widget.activeProject.plan2ImgPath,
-                    photoSource: widget.photoSource,
-                    disabled: isClosed,
-                    onCapture: () => widget.onCapturePlan(2),
-                    onRemove: () => widget.onRemovePlan(2),
+                  // Planimetrie (illimitate)
+                  for (final plan in widget.activeProject.activePlans) ...[
+                    _PlanimetriaHeaderRow(
+                      label: plan.displayName,
+                      planNumber: plan.index,
+                      imagePath: plan.imgPath,
+                      photoSource: widget.photoSource,
+                      disabled: isClosed,
+                      onCapture: () => widget.onCapturePlan(plan.index),
+                      onRemove: () => widget.onRemovePlan(plan.index),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 7),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: isClosed
+                          ? null
+                          : () => widget.onCapturePlan(
+                                widget.activeProject.nextPlanIndex,
+                              ),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text(
+                        'Aggiungi planimetria',
+                        style: TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
                   ),
                 ],
               ),

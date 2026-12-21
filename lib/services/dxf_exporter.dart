@@ -477,7 +477,8 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
 
   final hasPlaced = internalData.rooms.any((r) => r.planPlacement?.isPlaced == true);
 
-  final itemsByFloor = <({int floorIdx, List<_PlacedRoomExportItem> items})>[];
+  final itemsByFloor =
+      <({int floorIdx, String floorId, List<_PlacedRoomExportItem> items})>[];
   for (int floorIdx = 0; floorIdx < sortedFloors.length; floorIdx++) {
     final fl = sortedFloors[floorIdx];
     final flRooms = internalData.rooms.where((r) => r.floorId == fl.id).toList();
@@ -513,8 +514,9 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
       }
     }
 
-    if (items.isNotEmpty) {
-      itemsByFloor.add((floorIdx: floorIdx, items: items));
+    if (items.isNotEmpty ||
+        internalData.quotes.any((q) => q.floorId == fl.id)) {
+      itemsByFloor.add((floorIdx: floorIdx, floorId: fl.id, items: items));
     }
   }
 
@@ -523,6 +525,14 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
   for (final group in itemsByFloor) {
     for (final item in group.items) {
       for (final p in [...item.innerVerts, ...item.outerCorners]) {
+        final dp = _worldToDxf(p, 0, 0);
+        if (dp.x < rawMinX) rawMinX = dp.x;
+        if (dp.y < rawMinY) rawMinY = dp.y;
+      }
+    }
+    for (final q in internalData.quotes) {
+      if (q.floorId != group.floorId) continue;
+      for (final p in [Point2D(q.x1M, q.y1M), Point2D(q.x2M, q.y2M)]) {
         final dp = _worldToDxf(p, 0, 0);
         if (dp.x < rawMinX) rawMinX = dp.x;
         if (dp.y < rawMinY) rawMinY = dp.y;
@@ -724,6 +734,69 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
         '${item.solved.areaSqm.toStringAsFixed(2)} mq',
         0.14,
         0.0,
+        modelSpaceHandle,
+      );
+    }
+
+    // Export custom floor plan quotes (dimensions) for this floor
+    final floorQuotes =
+        internalData.quotes.where((q) => q.floorId == group.floorId).toList();
+    for (final q in floorQuotes) {
+      final p1 = _worldToDxf(Point2D(q.x1M, q.y1M), shiftX, shiftY);
+      final p2 = _worldToDxf(Point2D(q.x2M, q.y2M), shiftX, shiftY);
+      final dx = p2.x - p1.x;
+      final dy = p2.y - p1.y;
+      final len = math.sqrt(dx * dx + dy * dy);
+      if (len < 0.02) continue;
+      final ux = dx / len;
+      final uy = dy / len;
+      final nx = -uy;
+      final ny = ux;
+      _pushLine(col, textLayer, p1, p2, modelSpaceHandle);
+      const tick = 0.08;
+      _pushLine(
+        col,
+        textLayer,
+        Point2D(p1.x - nx * tick, p1.y - ny * tick),
+        Point2D(p1.x + nx * tick, p1.y + ny * tick),
+        modelSpaceHandle,
+      );
+      _pushLine(
+        col,
+        textLayer,
+        Point2D(p2.x - nx * tick, p2.y - ny * tick),
+        Point2D(p2.x + nx * tick, p2.y + ny * tick),
+        modelSpaceHandle,
+      );
+      // 45-degree architectural ticks
+      final tx = (ux + nx) * 0.055;
+      final ty = (uy + ny) * 0.055;
+      _pushLine(
+        col,
+        textLayer,
+        Point2D(p1.x - tx, p1.y - ty),
+        Point2D(p1.x + tx, p1.y + ty),
+        modelSpaceHandle,
+      );
+      _pushLine(
+        col,
+        textLayer,
+        Point2D(p2.x - tx, p2.y - ty),
+        Point2D(p2.x + tx, p2.y + ty),
+        modelSpaceHandle,
+      );
+      final angDeg = _makeReadableTextAngleDeg(ux, uy);
+      final mid = Point2D(
+        (p1.x + p2.x) / 2.0 + nx * 0.14,
+        (p1.y + p2.y) / 2.0 + ny * 0.14,
+      );
+      _pushText(
+        col,
+        textLayer,
+        mid,
+        q.displayText,
+        0.13,
+        angDeg,
         modelSpaceHandle,
       );
     }

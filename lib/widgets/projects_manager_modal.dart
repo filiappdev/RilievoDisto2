@@ -154,11 +154,10 @@ class _ProjectsManagerModalState extends State<ProjectsManagerModal> {
                   final title = proj.projectTitle.trim().isNotEmpty
                       ? proj.projectTitle.trim()
                       : 'Progetto senza nome';
-                  final hasP1 = (proj.plan1ImgPath ?? '').isNotEmpty;
-                  final hasP2 = (proj.plan2ImgPath ?? '').isNotEmpty;
+                  final hasAnyPlan = proj.activePlans.isNotEmpty;
                   final canDownload = isInterno
-                      ? (roomsCount > 0 || hasP1 || hasP2)
-                      : (ptsCount > 0 || hasP1 || hasP2);
+                      ? (roomsCount > 0 || hasAnyPlan)
+                      : (ptsCount > 0 || hasAnyPlan);
                   final isClosed = proj.status == ProjectStatus.closed;
 
                   return Container(
@@ -306,14 +305,15 @@ class _ProjectsManagerModalState extends State<ProjectsManagerModal> {
                                           ),
                                         ],
                                       ),
-                                      if (hasP1 || hasP2) ...[
+                                      if (hasAnyPlan) ...[
                                         Text('·',
                                             style: TextStyle(color: mutedText)),
                                         Text(
-                                          [
-                                            if (hasP1) 'Plan 1',
-                                            if (hasP2) 'Plan 2',
-                                          ].join(' + '),
+                                          proj.activePlans.length <= 2
+                                              ? proj.activePlans
+                                                  .map((p) => p.displayName)
+                                                  .join(' + ')
+                                              : '${proj.activePlans.length} planimetrie',
                                           style: TextStyle(
                                             fontSize: 11.5,
                                             color: mutedText,

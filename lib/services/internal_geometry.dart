@@ -116,6 +116,168 @@ List<InternalWall> buildWallsFromSketchVertices(
   return walls;
 }
 
+double _cross2d(Point2D a, Point2D b, Point2D c) =>
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+
+bool _segmentsProperlyIntersect(
+  Point2D p1,
+  Point2D p2,
+  Point2D p3,
+  Point2D p4,
+) {
+  const eps = 1e-9;
+  final d1 = _cross2d(p3, p4, p1);
+  final d2 = _cross2d(p3, p4, p2);
+  final d3 = _cross2d(p1, p2, p3);
+  final d4 = _cross2d(p1, p2, p4);
+  return ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) &&
+      ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps));
+}
+
+bool _pointInPolygon2D(Point2D pt, List<Point2D> poly) {
+  bool inside = false;
+  final n = poly.length;
+  for (int i = 0; i < n; i++) {
+    final p1 = poly[i];
+    final p2 = poly[(i + 1) % n];
+    if ((p1.y > pt.y) != (p2.y > pt.y)) {
+      final denom = p2.y - p1.y;
+      if (denom.abs() > 1e-12) {
+        final xi = (p2.x - p1.x) * (pt.y - p1.y) / denom + p1.x;
+        if (pt.x < xi) inside = !inside;
+      }
+    }
+  }
+  return inside;
+}
+
+bool _isInternalChord(int i, int j, List<Point2D> poly) {
+  final n = poly.length;
+  if (!isNonAdjacentVertices(i, j, n)) return false;
+  final a = poly[i];
+  final b = poly[j];
+  final mid = Point2D((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+  if (!_pointInPolygon2D(mid, poly)) return false;
+  for (int k = 0; k < n; k++) {
+    final k2 = (k + 1) % n;
+    if (k == i || k == j || k2 == i || k2 == j) continue;
+    if (_segmentsProperlyIntersect(a, b, poly[k], poly[k2])) return false;
+  }
+  for (final t in const [0.25, 0.75]) {
+    final qp = Point2D(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+    if (!_pointInPolygon2D(qp, poly)) return false;
+  }
+  return true;
+}
+
+List<(int, int)> _triangulateInternalChords(
+  List<Point2D> poly,
+  List<int> ring,
+) {
+  final m = ring.length;
+  if (m <= 3) return const [];
+  double bestScore = double.infinity;
+  int bestIi = -1;
+  int bestJj = -1;
+  (int, int)? bestKey;
+
+  for (int ii = 0; ii < m; ii++) {
+    for (int jj = ii + 2; jj < m; jj++) {
+      if (ii == 0 && jj == m - 1) continue;
+      final u = ring[ii];
+      final v = ring[jj];
+      if (!_isInternalChord(u, v, poly)) continue;
+      final dist = _dist2d(poly[u], poly[v]);
+      final splitA = jj - ii;
+      final splitB = m - splitA;
+      final score = dist * (1.0 + 0.1 * (splitA - splitB).abs());
+      if (score < bestScore) {
+        bestScore = score;
+        bestIi = ii;
+        bestJj = jj;
+        bestKey = u < v ? (u, v) : (v, u);
+      }
+    }
+  }
+
+  if (bestKey == null) {
+    final fallback = <(int, int)>[];
+    for (int k = 2; k < m - 1; k++) {
+      final a = ring[0];
+      final b = ring[k];
+      fallback.add(a < b ? (a, b) : (b, a));
+    }
+    return fallback;
+  }
+
+  final ring1 = ring.sublist(bestIi, bestJj + 1);
+  final ring2 = [...ring.sublist(bestJj), ...ring.sublist(0, bestIi + 1)];
+  return [
+    bestKey,
+    ..._triangulateInternalChords(poly, ring1),
+    ..._triangulateInternalChords(poly, ring2),
+  ];
+}
+
+double _distoEdgeWeight(double lengthM) => 0.002 + 0.0005 * lengthM;
+
+List<double> _computeDijkstraVertexCosts(
+  int n,
+  Map<String, double> distMap,
+  List<int> anchors,
+) {
+  const inf = 1e18;
+  final cost = List<double>.filled(n, inf);
+  final visited = List<bool>.filled(n, false);
+  final adj = List<List<({int to, double weight})>>.generate(n, (_) => []);
+
+  distMap.forEach((key, d) {
+    if (!d.isFinite || d <= 0) return;
+    final parts = key.split('-');
+    if (parts.length != 2) return;
+    final a = int.tryParse(parts[0]);
+    final b = int.tryParse(parts[1]);
+    if (a == null || b == null || a < 0 || b < 0 || a >= n || b >= n) return;
+    final w = _distoEdgeWeight(d);
+    adj[a].add((to: b, weight: w));
+    adj[b].add((to: a, weight: w));
+  });
+
+  for (final s in anchors) {
+    if (s >= 0 && s < n) cost[s] = 0.0;
+  }
+
+  for (int step = 0; step < n; step++) {
+    int u = -1;
+    double best = inf;
+    for (int i = 0; i < n; i++) {
+      if (!visited[i] && cost[i] < best) {
+        best = cost[i];
+        u = i;
+      }
+    }
+    if (u == -1) break;
+    visited[u] = true;
+    for (final edge in adj[u]) {
+      final cand = cost[u] + edge.weight;
+      if (cand < cost[edge.to]) {
+        cost[edge.to] = cand;
+      }
+    }
+  }
+  return cost;
+}
+
+double _triangleConditionPenalty(double dAB, double dAK, double dBK) {
+  if (dAB < 1e-6 || dAK < 1e-6 || dBK < 1e-6) return 1e4;
+  final s = 0.5 * (dAB + dAK + dBK);
+  final areaSq = s * (s - dAB) * (s - dAK) * (s - dBK);
+  if (areaSq <= 1e-12) return 1e4;
+  final area = math.sqrt(areaSq);
+  final sinK = ((2.0 * area) / (dAK * dBK)).clamp(1e-4, 1.0);
+  return (1.0 / sinK) - 1.0;
+}
+
 List<RoomDiagonal> getRecommendedDiagonalsForVertices(
   List<RoomSketchVertex> vertices, [
   List<RoomDiagonal>? existingDiagonals,
@@ -125,7 +287,9 @@ List<RoomDiagonal> getRecommendedDiagonalsForVertices(
   final existingMap = <String, RoomDiagonal>{};
   if (existingDiagonals != null) {
     for (final d in existingDiagonals) {
-      existingMap[canonicalChordKey(d.fromVertexIndex, d.toVertexIndex)] = d;
+      if (isNonAdjacentVertices(d.fromVertexIndex, d.toVertexIndex, n)) {
+        existingMap[canonicalChordKey(d.fromVertexIndex, d.toVertexIndex)] = d;
+      }
     }
   }
 
@@ -145,28 +309,48 @@ List<RoomDiagonal> getRecommendedDiagonalsForVertices(
           fromVertexIndex: p.$1,
           toVertexIndex: p.$2,
           lengthM: ex?.lengthM ?? '',
+          screenImgPath: ex?.screenImgPath,
           notes: ex?.notes ?? '',
+          timestampMillis: ex?.timestampMillis,
         ),
       );
     }
     return result;
   }
 
+  final polyPts = vertices.map((v) => Point2D(v.xPct, v.yPct)).toList();
+  final chords = _triangulateInternalChords(
+    polyPts,
+    List<int>.generate(n, (i) => i),
+  );
+  final usedKeys = <String>{};
   int dCount = 1;
-  for (int k = 2; k <= n - 2; k++) {
-    final key = canonicalChordKey(0, k);
+  for (final chord in chords) {
+    final key = canonicalChordKey(chord.$1, chord.$2);
+    if (!usedKeys.add(key)) continue;
     final ex = existingMap[key];
     result.add(
       RoomDiagonal(
         id: ex?.id ?? makeInternalId('diag'),
         code: ex?.code ?? 'D${dCount++}',
-        fromVertexIndex: 0,
-        toVertexIndex: k,
+        fromVertexIndex: chord.$1,
+        toVertexIndex: chord.$2,
         lengthM: ex?.lengthM ?? '',
+        screenImgPath: ex?.screenImgPath,
         notes: ex?.notes ?? '',
+        timestampMillis: ex?.timestampMillis,
       ),
     );
   }
+  // Preserve any extra user-measured diagonals so no field data is lost
+  existingMap.forEach((key, ex) {
+    if (!usedKeys.contains(key) &&
+        (ex.lengthM.trim().isNotEmpty ||
+            (ex.screenImgPath != null && ex.screenImgPath!.isNotEmpty))) {
+      usedKeys.add(key);
+      result.add(ex);
+    }
+  });
   return result;
 }
 
@@ -400,6 +584,7 @@ class SolvedRoomPolygon {
   final double? solverMaxErrorMm;
   final int solverConstraintsCount;
   final int solverIterations;
+  final bool usedDijkstraOrdering;
 
   const SolvedRoomPolygon({
     required this.vertices,
@@ -422,6 +607,7 @@ class SolvedRoomPolygon {
     required this.solverMaxErrorMm,
     required this.solverConstraintsCount,
     required this.solverIterations,
+    this.usedDijkstraOrdering = false,
   });
 }
 
@@ -880,6 +1066,7 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
   coords[0] = const Point2D(0, 0);
   coords[1] = Point2D(wallLengthsM[0], 0);
   bool solvedAll = false;
+  bool usedDijkstraOrdering = false;
 
   if (n == 3) {
     coords[2] =
@@ -916,40 +1103,85 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
       solvedAll = true;
     }
   } else {
-    for (int iter = 0; iter < n * 2; iter++) {
-      bool progressed = false;
+    // Dijkstra shortest-path uncertainty costs from baseline {V0, V1}
+    final dijkstraCosts = _computeDijkstraVertexCosts(n, distMap, const [0, 1]);
+    final placedCosts = List<double>.filled(n, 1e18);
+    placedCosts[0] = 0.0;
+    placedCosts[1] = 0.0;
+    usedDijkstraOrdering = true;
+
+    for (int step = 0; step < n - 2; step++) {
+      int bestK = -1;
+      int bestA = -1;
+      int bestB = -1;
+      double bestDa = 0;
+      double bestDb = 0;
+      double bestScore = double.infinity;
+      double bestNewCost = 0;
+
       for (int k = 0; k < n; k++) {
         if (coords[k] != null) continue;
-        bool found = false;
-        for (int a = 0; a < n && !found; a++) {
+        for (int a = 0; a < n; a++) {
           if (coords[a] == null) continue;
           final da = distMap[canonicalChordKey(a, k)];
           if (da == null) continue;
-          for (int b = a + 1; b < n && !found; b++) {
+          for (int b = a + 1; b < n; b++) {
             if (coords[b] == null) continue;
             final db = distMap[canonicalChordKey(b, k)];
             if (db == null) continue;
-            final candPos = _solveThirdVertex(coords[a]!, coords[b]!, da, db, 1);
-            final candNeg = _solveThirdVertex(coords[a]!, coords[b]!, da, db, -1);
-
-            if (alignedSketch != null && k < alignedSketch.length) {
-              final errPos = _dist2d(candPos, alignedSketch[k]);
-              final errNeg = _dist2d(candNeg, alignedSketch[k]);
-              coords[k] = errPos <= errNeg ? candPos : candNeg;
-            } else {
-              final knownPts = coords.whereType<Point2D>().toList();
-              final cx = knownPts.fold<double>(0, (s, p) => s + p.x) / knownPts.length;
-              final cy = knownPts.fold<double>(0, (s, p) => s + p.y) / knownPts.length;
-              final distPos = _hypot(candPos.x - cx, candPos.y - cy);
-              final distNeg = _hypot(candNeg.x - cx, candNeg.y - cy);
-              coords[k] = distPos >= distNeg ? candPos : candNeg;
+            final dAB = _dist2d(coords[a]!, coords[b]!);
+            final condPenalty = _triangleConditionPenalty(dAB, da, db);
+            final baseCost = dijkstraCosts[a].isFinite && dijkstraCosts[b].isFinite
+                ? (dijkstraCosts[a] + dijkstraCosts[b])
+                : (placedCosts[a] + placedCosts[b]);
+            final chainCost = math.max(placedCosts[a], placedCosts[b]) +
+                _distoEdgeWeight(da) +
+                _distoEdgeWeight(db);
+            final score = (baseCost + chainCost) * (1.0 + 0.5 * condPenalty);
+            if (score < bestScore) {
+              bestScore = score;
+              bestK = k;
+              bestA = a;
+              bestB = b;
+              bestDa = da;
+              bestDb = db;
+              bestNewCost = chainCost;
             }
-            progressed = true;
-            found = true;
           }
         }
       }
-      if (!progressed) break;
+
+      if (bestK == -1) break;
+      final candPos = _solveThirdVertex(
+        coords[bestA]!,
+        coords[bestB]!,
+        bestDa,
+        bestDb,
+        1,
+      );
+      final candNeg = _solveThirdVertex(
+        coords[bestA]!,
+        coords[bestB]!,
+        bestDa,
+        bestDb,
+        -1,
+      );
+
+      if (alignedSketch != null && bestK < alignedSketch.length) {
+        final errPos = _dist2d(candPos, alignedSketch[bestK]);
+        final errNeg = _dist2d(candNeg, alignedSketch[bestK]);
+        coords[bestK] = errPos <= errNeg ? candPos : candNeg;
+      } else {
+        final knownPts = coords.whereType<Point2D>().toList();
+        final cx =
+            knownPts.fold<double>(0, (s, p) => s + p.x) / knownPts.length;
+        final cy =
+            knownPts.fold<double>(0, (s, p) => s + p.y) / knownPts.length;
+        final distPos = _hypot(candPos.x - cx, candPos.y - cy);
+        final distNeg = _hypot(candNeg.x - cx, candNeg.y - cy);
+        coords[bestK] = distPos >= distNeg ? candPos : candNeg;
+      }
+      placedCosts[bestK] = bestNewCost;
     }
     solvedAll = coords.every((c) => c != null);
   }
@@ -1052,9 +1284,13 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
       squarenessDetail = 'Angoli coerenti con 90°$lsSuffix';
     }
   } else {
+    final rmsPart = solverRmsErrorMm != null
+        ? ' · RMS ${solverRmsErrorMm.toStringAsFixed(1)} mm'
+        : '';
     squarenessStatus = RoomSquarenessStatus.complexRigid;
     squarenessTitle = 'Poligono $n lati risolto';
-    squarenessDetail = 'Area ${areaSqm.toStringAsFixed(2)} m²';
+    squarenessDetail =
+        'Area ${areaSqm.toStringAsFixed(2)} m² · dev max ${maxAngleDev.toStringAsFixed(1)}°$rmsPart';
   }
 
   return SolvedRoomPolygon(
@@ -1078,6 +1314,7 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
     solverMaxErrorMm: solverMaxErrorMm,
     solverConstraintsCount: lsConstraints.length,
     solverIterations: solverIterations,
+    usedDijkstraOrdering: usedDijkstraOrdering,
   );
 }
 
