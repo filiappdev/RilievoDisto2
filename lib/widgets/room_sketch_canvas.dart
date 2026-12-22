@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
-import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
 import 'photo_preview_modal.dart';
 
@@ -1213,7 +1212,7 @@ class _RoomSketchPainter extends CustomPainter {
       final ev = wall != null ? evaluateWallChain(wall) : null;
       final hasLen = ev?.effectiveLengthM != null;
 
-      if (hasFrames && wall != null) {
+      if (hasFrames && displayData != null && wall != null) {
         final f = frames[i];
         final quad = Path()
           ..moveTo(displayData.worldToPx(f.innerA).dx,
@@ -1291,7 +1290,7 @@ class _RoomSketchPainter extends CustomPainter {
       if (drawWallBadges && wall != null) {
         final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
         var badgePos = mid;
-        if (hasFrames) {
+        if (hasFrames && displayData != null) {
           final f = frames[i];
           final edgeOut = f.thicknessM * displayData.scale + 16.0;
           badgePos = Offset(

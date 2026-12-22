@@ -1228,6 +1228,182 @@ class SurveyPoint {
   }
 }
 
+class ExternalCaposaldo {
+  final String id;
+  final String label;
+  final String associatedPointsText;
+  final double? manualX;
+  final double? manualY;
+  final int sideSign;
+
+  const ExternalCaposaldo({
+    required this.id,
+    required this.label,
+    this.associatedPointsText = '',
+    this.manualX,
+    this.manualY,
+    this.sideSign = 1,
+  });
+
+  ExternalCaposaldo copyWith({
+    String? id,
+    String? label,
+    String? associatedPointsText,
+    double? manualX,
+    bool clearManualX = false,
+    double? manualY,
+    bool clearManualY = false,
+    int? sideSign,
+  }) {
+    return ExternalCaposaldo(
+      id: id ?? this.id,
+      label: label ?? this.label,
+      associatedPointsText: associatedPointsText ?? this.associatedPointsText,
+      manualX: clearManualX ? null : (manualX ?? this.manualX),
+      manualY: clearManualY ? null : (manualY ?? this.manualY),
+      sideSign: sideSign ?? this.sideSign,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'associatedPointsText': associatedPointsText,
+        'manualX': manualX,
+        'manualY': manualY,
+        'sideSign': sideSign,
+      };
+
+  factory ExternalCaposaldo.fromJson(Map<String, dynamic> json) {
+    final sgn = (json['sideSign'] as num?)?.toInt() ?? 1;
+    return ExternalCaposaldo(
+      id: json['id'] as String? ?? 'cap_${DateTime.now().millisecondsSinceEpoch}',
+      label: json['label'] as String? ?? 'A',
+      associatedPointsText: json['associatedPointsText'] as String? ?? '',
+      manualX: (json['manualX'] as num?)?.toDouble(),
+      manualY: (json['manualY'] as num?)?.toDouble(),
+      sideSign: sgn < 0 ? -1 : 1,
+    );
+  }
+}
+
+class ExternalTriangulationConfig {
+  final int capisaldiCount;
+  final List<ExternalCaposaldo> capisaldi;
+  final Map<String, String> manualDistancesM;
+  final Map<String, int> pointSideSigns;
+
+  const ExternalTriangulationConfig({
+    this.capisaldiCount = 2,
+    this.capisaldi = const [],
+    this.manualDistancesM = const {},
+    this.pointSideSigns = const {},
+  });
+
+  static const List<String> defaultLabels = ['A', 'B', 'C', 'D', 'E'];
+
+  factory ExternalTriangulationConfig.defaults({int count = 2}) {
+    final clamped = count.clamp(2, 5);
+    return ExternalTriangulationConfig(
+      capisaldiCount: clamped,
+      capisaldi: List.generate(
+        clamped,
+        (i) => ExternalCaposaldo(
+          id: 'cap_${defaultLabels[i]}',
+          label: defaultLabels[i],
+        ),
+      ),
+    );
+  }
+
+  ExternalTriangulationConfig withCount(int nextCount) {
+    final clamped = nextCount.clamp(2, 5);
+    final list = <ExternalCaposaldo>[...capisaldi];
+    while (list.length < clamped) {
+      final idx = list.length;
+      final baseLabel = idx < defaultLabels.length
+          ? defaultLabels[idx]
+          : 'C${idx + 1}';
+      var lbl = baseLabel;
+      var suffix = 2;
+      while (list.any((c) => c.label.trim().toUpperCase() == lbl.toUpperCase())) {
+        lbl = '$baseLabel$suffix';
+        suffix++;
+      }
+      list.add(ExternalCaposaldo(id: 'cap_${lbl}_$idx', label: lbl));
+    }
+    return copyWith(
+      capisaldiCount: clamped,
+      capisaldi: list.length > clamped ? list.sublist(0, clamped) : list,
+    );
+  }
+
+  ExternalTriangulationConfig copyWith({
+    int? capisaldiCount,
+    List<ExternalCaposaldo>? capisaldi,
+    Map<String, String>? manualDistancesM,
+    Map<String, int>? pointSideSigns,
+  }) {
+    return ExternalTriangulationConfig(
+      capisaldiCount: (capisaldiCount ?? this.capisaldiCount).clamp(2, 5),
+      capisaldi: capisaldi ?? this.capisaldi,
+      manualDistancesM: manualDistancesM ?? this.manualDistancesM,
+      pointSideSigns: pointSideSigns ?? this.pointSideSigns,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'capisaldiCount': capisaldiCount,
+        'capisaldi': capisaldi.map((c) => c.toJson()).toList(),
+        'manualDistancesM': manualDistancesM,
+        'pointSideSigns': pointSideSigns,
+      };
+
+  factory ExternalTriangulationConfig.fromJson(Map<String, dynamic> json) {
+    final rawList = json['capisaldi'];
+    final parsedCaps = <ExternalCaposaldo>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is Map) {
+          parsedCaps.add(
+            ExternalCaposaldo.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    final count = ((json['capisaldiCount'] as num?)?.toInt() ??
+            (parsedCaps.length >= 2 ? parsedCaps.length : 2))
+        .clamp(2, 5);
+    final rawDist = json['manualDistancesM'];
+    final parsedDist = <String, String>{};
+    if (rawDist is Map) {
+      rawDist.forEach((k, v) {
+        if (v is String && v.trim().isNotEmpty) {
+          parsedDist['$k'] = v.trim();
+        } else if (v is num && v.isFinite) {
+          parsedDist['$k'] = v.toString();
+        }
+      });
+    }
+    final rawSigns = json['pointSideSigns'];
+    final parsedSigns = <String, int>{};
+    if (rawSigns is Map) {
+      rawSigns.forEach((k, v) {
+        if (v is num) {
+          parsedSigns['$k'] = v.toInt() < 0 ? -1 : 1;
+        }
+      });
+    }
+    final base = ExternalTriangulationConfig(
+      capisaldiCount: count,
+      capisaldi: parsedCaps,
+      manualDistancesM: parsedDist,
+      pointSideSigns: parsedSigns,
+    );
+    return base.capisaldi.length == count ? base : base.withCount(count);
+  }
+}
+
 class SurveyProject {
   final String id;
   final String projectTitle;
@@ -1238,6 +1414,7 @@ class SurveyProject {
   final bool hasChosenMode;
   final ProjectStatus status;
   final InternalSurveyData? internalData;
+  final ExternalTriangulationConfig? externalTriangulation;
   final String? plan1ImgPath;
   final String? plan2ImgPath;
   final List<PlanSheet> extraPlans;
@@ -1256,6 +1433,7 @@ class SurveyProject {
     this.hasChosenMode = true,
     this.status = ProjectStatus.active,
     this.internalData,
+    this.externalTriangulation,
     this.plan1ImgPath,
     this.plan2ImgPath,
     this.extraPlans = const [],
@@ -1414,6 +1592,7 @@ class SurveyProject {
     bool? hasChosenMode,
     ProjectStatus? status,
     InternalSurveyData? internalData,
+    ExternalTriangulationConfig? externalTriangulation,
     String? plan1ImgPath,
     bool clearPlan1ImgPath = false,
     String? plan2ImgPath,
@@ -1434,6 +1613,8 @@ class SurveyProject {
       hasChosenMode: hasChosenMode ?? this.hasChosenMode,
       status: status ?? this.status,
       internalData: internalData ?? this.internalData,
+      externalTriangulation:
+          externalTriangulation ?? this.externalTriangulation,
       plan1ImgPath:
           clearPlan1ImgPath ? null : (plan1ImgPath ?? this.plan1ImgPath),
       plan2ImgPath:
@@ -1460,6 +1641,7 @@ class SurveyProject {
         'hasChosenMode': hasChosenMode,
         'status': status == ProjectStatus.closed ? 'CLOSED' : 'ACTIVE',
         'internalData': internalData?.toJson(),
+        'externalTriangulation': externalTriangulation?.toJson(),
         'plan1ImgPath': plan1ImgPath,
         'plan2ImgPath': plan2ImgPath,
         'extraPlans': extraPlans.map((p) => p.toJson()).toList(),
@@ -1511,6 +1693,10 @@ class SurveyProject {
       internalData: json['internalData'] != null
           ? InternalSurveyData.fromJson(
               Map<String, dynamic>.from(json['internalData'] as Map))
+          : null,
+      externalTriangulation: json['externalTriangulation'] != null
+          ? ExternalTriangulationConfig.fromJson(
+              Map<String, dynamic>.from(json['externalTriangulation'] as Map))
           : null,
       plan1ImgPath: json['plan1ImgPath'] as String?,
       plan2ImgPath: json['plan2ImgPath'] as String?,

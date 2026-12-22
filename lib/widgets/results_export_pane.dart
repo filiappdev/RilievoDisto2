@@ -6,6 +6,7 @@ import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/export_service.dart';
+import '../services/external_triangulation.dart';
 import '../services/internal_geometry.dart';
 import '../services/plan_resolver.dart';
 import 'camera_crosshair_modal.dart';
@@ -2025,8 +2026,19 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     final data =
         widget.activeProject.internalData ?? createDefaultInternalData();
 
+    final extTri = !isInterno &&
+            widget.activeProject.externalTriangulation != null
+        ? solveExternalTriangulation(
+            widget.activeProject.externalTriangulation!,
+            widget.projectPoints,
+          )
+        : null;
+    final hasExtTriData = extTri != null &&
+        (extTri.points.isNotEmpty || extTri.capisaldi.any((c) => c.isSolved));
+
     final hasExternalExportable = widget.projectPoints.isNotEmpty ||
-        widget.activeProject.activePlans.isNotEmpty;
+        widget.activeProject.activePlans.isNotEmpty ||
+        hasExtTriData;
 
     final baseTheme = Theme.of(context);
     final isDark = baseTheme.brightness == Brightness.dark;
@@ -2079,7 +2091,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    if (isInterno)
+                    if (isInterno || hasExtTriData)
                       FilledButton.icon(
                         style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFFE30613)),
@@ -2729,7 +2741,143 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                 ),
               ),
             ),
-        ] else
+        ] else ...[
+          if (extTri != null && hasExtTriData) ...[
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Coordinate triangolate (capisaldi)',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${extTri.okPointsCount}/${extTri.points.length} OK',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: extTri.missingPointsCount > 0 ||
+                                    extTri.impossiblePointsCount > 0
+                                ? const Color(0xFFDC2626)
+                                : const Color(0xFF15803D),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (final c in extTri.capisaldi)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.change_history,
+                              size: 14,
+                              color: Color(0xFFDC2626),
+                            ),
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              width: 48,
+                              child: Text(
+                                c.label,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                c.isSolved
+                                    ? 'X=${c.x!.toStringAsFixed(3)} m  Y=${c.y!.toStringAsFixed(3)} m'
+                                    : c.statusNote,
+                                style: TextStyle(
+                                  fontFamily: c.isSolved ? 'monospace' : null,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.isSolved
+                                      ? null
+                                      : const Color(0xFFB45309),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (extTri.points.isNotEmpty) ...[
+                      const Divider(height: 14),
+                      for (final p in extTri.points)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            children: [
+                              Icon(
+                                p.isSolved
+                                    ? Icons.check_circle
+                                    : Icons.warning_amber_rounded,
+                                size: 15,
+                                color: p.isSolved
+                                    ? const Color(0xFF15803D)
+                                    : const Color(0xFFB45309),
+                              ),
+                              const SizedBox(width: 6),
+                              SizedBox(
+                                width: 48,
+                                child: Text(
+                                  p.label,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  p.isSolved
+                                      ? 'X=${p.x!.toStringAsFixed(3)} m  Y=${p.y!.toStringAsFixed(3)} m'
+                                      : p.statusMessage,
+                                  style: TextStyle(
+                                    fontFamily: p.isSolved ? 'monospace' : null,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.isSolved
+                                        ? null
+                                        : const Color(0xFFB45309),
+                                  ),
+                                ),
+                              ),
+                              if (p.rmsErrorMm != null && p.links.length >= 3)
+                                Text(
+                                  '±${p.rmsErrorMm!.toStringAsFixed(1)} mm',
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontFamily: 'monospace',
+                                    color: Color(0xFF0284C7),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           Card(
             margin: EdgeInsets.zero,
             child: Padding(
@@ -3066,6 +3214,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
               ),
             ),
           ),
+        ],
       ],
     );
 

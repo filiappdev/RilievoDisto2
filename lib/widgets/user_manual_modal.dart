@@ -181,13 +181,27 @@ class _UserManualSheetState extends State<_UserManualSheet> {
       _ManualSectionCard(
         cardBg: cardBg,
         borderCol: borderCol,
+        icon: Icons.radar_outlined,
+        accent: const Color(0xFF15803D),
+        title: '3. Scheda Capisaldi (triangolazione e DXF)',
+        steps: const [
+          'Scegli il numero di capisaldi (2, 3, 4 o 5, di default A, B, C, D, E).',
+          'Nella tabella a due colonne inserisci a destra i punti misurati da ciascun caposaldo separati da spazio (es. riga A: "1 4", riga B: "2"), oppure premi "Rileva dalle misure" per compilarla automaticamente.',
+          'Controlla la sezione "Distanze tra capisaldi (basi)": la distanza base A-B è necessaria per posizionare la rete (letta automaticamente dalle misure o digitabile a mano).',
+          'Ogni punto richiede misure da almeno 2 capisaldi per ottenere coordinate (X, Y). La verifica segnala subito eventuali misure mancanti, triangoli impossibili o errore RMS con 3+ misure.',
+          'Usa il tasto "Ribalta lato" se un punto o un caposaldo si trova sul lato speculare della base, poi esporta il disegno in DXF AutoCAD.',
+        ],
+      ),
+      _ManualSectionCard(
+        cardBg: cardBg,
+        borderCol: borderCol,
         icon: Icons.table_chart_outlined,
         accent: const Color(0xFF0284C7),
-        title: '3. Scheda Tabella e esportazione',
+        title: '4. Scheda Tabella e esportazione',
         steps: const [
-          'Consulta tutti i punti acquisiti con anteprima della misura, foto dello schermo, foto del punto e posizione sulla planimetria.',
+          'Consulta le coordinate triangolate (X, Y) dei capisaldi e dei punti insieme a tutti i punti acquisiti con foto dello schermo, foto del punto e pin sulla planimetria.',
           'Puoi modificare a posteriori ogni campo (misura, foto, reticolo, planimetria e note) anche dopo aver riaperto un progetto chiuso.',
-          'Esporta i risultati in Excel (.xlsx), CSV, JSON, script Python o pacchetto ZIP completo con tutte le immagini e i dati.',
+          'Esporta i risultati in DXF AutoCAD, Excel (.xlsx, incluso il foglio Coordinate_Triangolate), CSV, JSON, script Python o pacchetto ZIP completo.',
         ],
       ),
       _ManualSectionCard(
@@ -195,7 +209,7 @@ class _UserManualSheetState extends State<_UserManualSheet> {
         borderCol: borderCol,
         icon: Icons.settings_outlined,
         accent: const Color(0xFF475569),
-        title: '4. Impostazioni e archivio progetti',
+        title: '5. Impostazioni e archivio progetti',
         steps: const [
           'Scegli la sorgente fotografica predefinita (Fotocamera o Galleria), il modello DISTO e il tema chiaro/scuro.',
           'Dalla barra in basso puoi chiudere il cantiere, riaprirlo, crearne uno nuovo o aprire l\'Archivio Progetti per esportare o eliminare cantieri.',

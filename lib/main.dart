@@ -6,6 +6,7 @@ import 'services/export_service.dart';
 import 'services/internal_geometry.dart';
 import 'services/storage_service.dart';
 import 'widgets/account_settings_view.dart';
+import 'widgets/external_triangulation_pane.dart';
 import 'widgets/floor_plan_assembly_pane.dart';
 import 'widgets/internal_survey_pane.dart';
 import 'widgets/projects_bottom_bar.dart';
@@ -28,7 +29,7 @@ void main() {
   runApp(const RilievoDistoApp());
 }
 
-enum _NavDestination { capture, planimetry, results, settings }
+enum _NavDestination { capture, planimetry, triangulation, results, settings }
 
 class RilievoDistoApp extends StatefulWidget {
   const RilievoDistoApp({super.key});
@@ -252,6 +253,9 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
       } else if (_tab == _NavDestination.planimetry &&
           _activeProject.surveyMode != SurveyMode.internoPlanimetrico) {
         _tab = _NavDestination.capture;
+      } else if (_tab == _NavDestination.triangulation &&
+          _activeProject.surveyMode == SurveyMode.internoPlanimetrico) {
+        _tab = _NavDestination.capture;
       }
     });
     if (unlockIfClosed) {
@@ -299,7 +303,15 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
         _points = remainingPoints;
         _editingPointId = null;
         if (_activeProjectId == id) {
-          _activeProjectId = remainingProjects.first.id;
+          final nextActive = remainingProjects.first;
+          _activeProjectId = nextActive.id;
+          if (_tab == _NavDestination.planimetry &&
+              nextActive.surveyMode != SurveyMode.internoPlanimetrico) {
+            _tab = _NavDestination.capture;
+          } else if (_tab == _NavDestination.triangulation &&
+              nextActive.surveyMode == SurveyMode.internoPlanimetrico) {
+            _tab = _NavDestination.capture;
+          }
         }
       });
     }
@@ -389,7 +401,10 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
 
                 final navDestinations = <_NavDestination>[
                   _NavDestination.capture,
-                  if (isInterno) _NavDestination.planimetry,
+                  if (isInterno)
+                    _NavDestination.planimetry
+                  else
+                    _NavDestination.triangulation,
                   _NavDestination.results,
                   _NavDestination.settings,
                 ];
@@ -454,9 +469,13 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                           : updated;
                                   _updateProject(next);
                                   if (prevMode != next.surveyMode &&
-                                      next.surveyMode !=
-                                          SurveyMode.internoPlanimetrico &&
-                                      _tab == _NavDestination.planimetry) {
+                                      ((next.surveyMode !=
+                                                  SurveyMode.internoPlanimetrico &&
+                                              _tab == _NavDestination.planimetry) ||
+                                          (next.surveyMode ==
+                                                  SurveyMode.internoPlanimetrico &&
+                                              _tab ==
+                                                  _NavDestination.triangulation))) {
                                     setState(
                                       () => _tab = _NavDestination.capture,
                                     );
@@ -597,6 +616,41 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                 onExportDxf: () async {
                                   try {
                                     await shareBuildingDxf(project);
+                                  } catch (e) {
+                                    if (scaffoldCtx.mounted) {
+                                      ScaffoldMessenger.of(scaffoldCtx)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text('Errore export DXF: $e'),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                              )
+                            else if (effectiveTab == _NavDestination.triangulation)
+                              ExternalTriangulationPane(
+                                activeProject: project,
+                                projectPoints: projectPoints,
+                                isDarkTheme: _isDarkTheme,
+                                isClosed: isClosed,
+                                onUnlockProject: () =>
+                                    _unlockProject(scaffoldCtx, project),
+                                onChangeConfig: (nextCfg) {
+                                  _updateProject(
+                                    project.copyWith(
+                                      externalTriangulation: nextCfg,
+                                      updatedAtMillis:
+                                          DateTime.now().millisecondsSinceEpoch,
+                                    ),
+                                  );
+                                },
+                                onExportDxf: () async {
+                                  try {
+                                    await shareExternalTriangulationDxf(
+                                      project,
+                                      projectPoints,
+                                    );
                                   } catch (e) {
                                     if (scaffoldCtx.mounted) {
                                       ScaffoldMessenger.of(scaffoldCtx)
@@ -794,6 +848,13 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                             selectedIcon:
                                 Icon(Icons.layers, color: Color(0xFFE30613)),
                             label: 'Planimetria',
+                          )
+                        else
+                          const NavigationDestination(
+                            icon: Icon(Icons.radar_outlined),
+                            selectedIcon:
+                                Icon(Icons.radar, color: Color(0xFFE30613)),
+                            label: 'Capisaldi',
                           ),
                         NavigationDestination(
                           icon: const Icon(Icons.table_chart_outlined),
