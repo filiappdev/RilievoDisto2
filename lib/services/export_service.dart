@@ -822,13 +822,25 @@ Future<void> shareExportFormat(
       ArchiveFile('${base}_planimetria.dxf', dxfBytes.length, dxfBytes),
     );
     final floorMap = {for (final f in data.floors) f.id: f.name};
-    for (final room in data.rooms) {
+    final usedRoomKeys = <String>{};
+    for (int rIdx = 0; rIdx < data.rooms.length; rIdx++) {
+      final room = data.rooms[rIdx];
       final fName = floorMap[room.floorId] ?? 'Piano';
+      final baseRoomKey = sanitizeFileName(room.name);
+      var roomKey = baseRoomKey;
+      if (!usedRoomKeys.add(roomKey)) {
+        roomKey = '${sanitizeFileName(fName)}_$baseRoomKey';
+        var dupIdx = 2;
+        while (!usedRoomKeys.add(roomKey)) {
+          roomKey = '${sanitizeFileName(fName)}_${baseRoomKey}_$dupIdx';
+          dupIdx++;
+        }
+      }
       final sch = await renderRoomSchematicPlanPng(room, fName, data.passages);
       if (sch != null) {
         archive.addFile(
           ArchiveFile(
-            'planimetrie_vani/${sanitizeFileName(room.name)}_schema.png',
+            'planimetrie_vani/${roomKey}_schema.png',
             sch.length,
             sch,
           ),
@@ -838,7 +850,7 @@ Future<void> shareExportFormat(
         final wBytes = await _tryReadFileBytes(w.totalScreenImgPath);
         if (wBytes != null) {
           archive.addFile(ArchiveFile(
-            'foto_interne/${sanitizeFileName(room.name)}_${w.code}_tot.jpg',
+            'foto_interne/${roomKey}_${w.code}_tot.jpg',
             wBytes.length,
             wBytes,
           ));
@@ -848,7 +860,7 @@ Future<void> shareExportFormat(
           final sBytes = await _tryReadFileBytes(seg.screenImgPath);
           if (sBytes != null) {
             archive.addFile(ArchiveFile(
-              'foto_interne/${sanitizeFileName(room.name)}_${w.code}_s${sIdx + 1}_disto.jpg',
+              'foto_interne/${roomKey}_${w.code}_s${sIdx + 1}_disto.jpg',
               sBytes.length,
               sBytes,
             ));
@@ -856,7 +868,7 @@ Future<void> shareExportFormat(
           final oBytes = await _tryReadFileBytes(seg.openingPhotoPath);
           if (oBytes != null) {
             archive.addFile(ArchiveFile(
-              'foto_interne/${sanitizeFileName(room.name)}_${w.code}_s${sIdx + 1}_serramento.jpg',
+              'foto_interne/${roomKey}_${w.code}_s${sIdx + 1}_serramento.jpg',
               oBytes.length,
               oBytes,
             ));

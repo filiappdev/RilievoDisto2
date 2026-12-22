@@ -11,6 +11,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onToggleTheme;
   final VoidCallback onOpenProjectsManager;
   final VoidCallback onOpenSettings;
+  final VoidCallback onOpenManual;
 
   const SurveyAppBar({
     super.key,
@@ -19,6 +20,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.onToggleTheme,
     required this.onOpenProjectsManager,
     required this.onOpenSettings,
+    required this.onOpenManual,
   });
 
   @override
@@ -40,7 +42,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
       elevation: 3,
       shadowColor: Colors.black38,
       toolbarHeight: 56,
-      titleSpacing: 12,
+      titleSpacing: 10,
       systemOverlayStyle: const SystemUiOverlayStyle(
         statusBarColor: Color(0xFFA6A6A6),
         statusBarIconBrightness: Brightness.dark,
@@ -69,8 +71,8 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
       title: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: const Color(0xFF445461),
@@ -106,7 +108,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -118,7 +120,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Color(0xFF181A1D),
-                    fontSize: 17,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
                     height: 1.15,
                   ),
@@ -140,27 +142,37 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
       ),
       actions: [
         IconButton(
+          visualDensity: VisualDensity.compact,
+          onPressed: onOpenManual,
+          icon: const Icon(Icons.menu_book_outlined,
+              color: Color(0xFF181A1D), size: 21),
+          tooltip: 'Manuale operativo',
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
           onPressed: onOpenProjectsManager,
           icon: const Icon(Icons.folder_outlined,
-              color: Color(0xFF181A1D), size: 22),
+              color: Color(0xFF181A1D), size: 21),
           tooltip: 'Archivio Progetti',
         ),
         IconButton(
+          visualDensity: VisualDensity.compact,
           onPressed: onOpenSettings,
           icon: const Icon(Icons.settings_outlined,
-              color: Color(0xFF181A1D), size: 22),
+              color: Color(0xFF181A1D), size: 21),
           tooltip: 'Impostazioni e versione',
         ),
         IconButton(
+          visualDensity: VisualDensity.compact,
           onPressed: onToggleTheme,
           icon: Icon(
             isDarkTheme ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
             color: const Color(0xFF181A1D),
-            size: 22,
+            size: 21,
           ),
           tooltip: isDarkTheme ? 'Tema chiaro' : 'Tema scuro',
         ),
-        const SizedBox(width: 4),
+        const SizedBox(width: 2),
       ],
       bottom: PreferredSize(
         preferredSize: const Size.fromHeight(4),
@@ -407,9 +419,35 @@ class _SurveyHeaderState extends State<SurveyHeader> {
                           ),
                         ),
                         if (isClosed) ...[
-                          const SizedBox(width: 4),
-                          const Icon(Icons.lock_outline,
-                              size: 14, color: Color(0xFFDC2626)),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: widget.onUnlockProject,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDC2626),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.lock_open,
+                                      size: 12, color: Colors.white),
+                                  SizedBox(width: 3),
+                                  Text(
+                                    'Riapri',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ],
                       ],
                     ),

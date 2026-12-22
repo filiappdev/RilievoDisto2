@@ -21,12 +21,14 @@ class ScaledPlanEditorModal extends StatefulWidget {
   final InternalRoom room;
   final bool isClosed;
   final ValueChanged<InternalRoom> onSaveRoom;
+  final VoidCallback? onUnlockProject;
 
   const ScaledPlanEditorModal({
     super.key,
     required this.room,
     this.isClosed = false,
     required this.onSaveRoom,
+    this.onUnlockProject,
   });
 
   @override
@@ -35,6 +37,7 @@ class ScaledPlanEditorModal extends StatefulWidget {
 
 class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   late InternalRoom _room;
+  late bool _isClosed;
   double _zoom = 1.0;
   Offset _panOffset = Offset.zero;
 
@@ -52,6 +55,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   void initState() {
     super.initState();
     _room = widget.room;
+    _isClosed = widget.isClosed;
   }
 
   void _commit(InternalRoom updated) {
@@ -255,7 +259,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     List<OutwardWallFrame> frames,
     ({double scale, double offsetX, double offsetY}) tf,
   ) {
-    if (widget.isClosed) return;
+    if (_isClosed) return;
     final wallIdx = target.wallIndex;
     if (wallIdx < 0 || wallIdx >= frames.length || wallIdx >= _room.walls.length) {
       return;
@@ -291,7 +295,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     List<OutwardWallFrame> frames,
     ({double scale, double offsetX, double offsetY}) tf,
   ) {
-    if (widget.isClosed) return;
+    if (_isClosed) return;
     // 1. Check quote hit-boxes
     final quotes = _buildQuoteHitBoxes(frames, tf);
     for (final q in quotes) {
@@ -343,20 +347,32 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   }
 
   Future<void> _openWallThicknessDialog(int wallIdx) async {
-    if (widget.isClosed) return;
+    if (_isClosed) return;
     final wall = _room.walls[wallIdx];
-    final ctrl = TextEditingController(text: wall.thicknessM);
+    final thickCtrl = TextEditingController(text: wall.thicknessM);
+    final lenCtrl = TextEditingController(text: wall.totalLengthM);
     const presets = ['0.10', '0.15', '0.30', '0.40', '0.50'];
-    final res = await showDialog<String>(
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Spessore ${wall.code}'),
+        title: Text('Parete ${wall.code} · Spessore & Misura'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TextField(
-              controller: ctrl,
+              controller: lenCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Lunghezza totale parete (m)',
+                hintText: 'es. 4.200',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: thickCtrl,
               autofocus: true,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
@@ -368,7 +384,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
             ),
             const SizedBox(height: 10),
             const Text(
-              'Preset rapidi (m)',
+              'Preset rapidi spessore (m)',
               style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
             ),
             const SizedBox(height: 6),
@@ -380,8 +396,8 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                     (p) => ActionChip(
                       label: Text('${p}m'),
                       onPressed: () {
-                        ctrl.text = p;
-                        Navigator.of(ctx).pop(p);
+                        thickCtrl.text = p;
+                        Navigator.of(ctx).pop(true);
                       },
                     ),
                   )
@@ -391,21 +407,31 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Annulla'),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('Applica'),
           ),
         ],
       ),
     );
-    ctrl.dispose();
-    if (res != null && parseNumericMeasureM(res) != null) {
+    final nextThick = thickCtrl.text.trim().replaceAll(',', '.');
+    final nextLen = sanitizeDistoMeasureInput(lenCtrl.text);
+    thickCtrl.dispose();
+    lenCtrl.dispose();
+    if (ok == true && mounted) {
       final walls = [..._room.walls];
-      walls[wallIdx] = walls[wallIdx].copyWith(thicknessM: res.replaceAll(',', '.'));
+      var updated = walls[wallIdx];
+      if (parseNumericMeasureM(nextThick) != null) {
+        updated = updated.copyWith(thicknessM: nextThick);
+      }
+      if (nextLen.isEmpty || parseNumericMeasureM(nextLen) != null) {
+        updated = updated.copyWith(totalLengthM: nextLen);
+      }
+      walls[wallIdx] = updated;
       _commit(_room.copyWith(
         walls: walls,
         updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
@@ -414,6 +440,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   }
 
   Future<void> _openQuoteEditDialog(_CadQuoteHitBox q) async {
+    if (_isClosed) return;
     final ctrl = TextEditingController(text: q.span.lengthM.toStringAsFixed(2));
     final res = await showDialog<String>(
       context: context,
@@ -441,7 +468,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     final val = parseNumericMeasureM(res) ??
         (res?.trim() == '0' || res?.trim() == '0.00' ? 0.0 : null);
     if (val != null) {
@@ -493,6 +520,24 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
             onPressed: () => Navigator.of(context).pop(),
           ),
           actions: [
+            if (_isClosed && widget.onUnlockProject != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () {
+                    widget.onUnlockProject!();
+                    setState(() => _isClosed = false);
+                  },
+                  icon: const Icon(Icons.lock_open, size: 15),
+                  label: const Text('Riapri', style: TextStyle(fontSize: 12)),
+                ),
+              ),
             IconButton(
               icon: const Icon(Icons.zoom_out),
               onPressed: () =>
@@ -553,7 +598,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                               _handleCanvasTap(d.localPosition, frames, tf),
                           onPanStart: (d) {
                             _lastPanPos = d.localPosition;
-                            if (!widget.isClosed) {
+                            if (!_isClosed) {
                               final hitOp = _hitTestOpening(
                                   d.localPosition, frames, tf);
                               if (hitOp != null) {
@@ -600,7 +645,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                         ),
 
                         // Top-left draggable Door & Window palette
-                        if (!widget.isClosed)
+                        if (!_isClosed)
                           Positioned(
                             left: 12,
                             top: 12,
@@ -662,8 +707,8 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
-                              widget.isClosed
-                                  ? 'Progetto chiuso (sola lettura) · Riapri con Modifica'
+                              _isClosed
+                                  ? 'Progetto chiuso (sola lettura) · Tocca "Riapri" per modificare'
                                   : 'Trascina Porta/Finestra su un muro · Sposta quelle posizionate · Tocca muro/quote',
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 11),
@@ -678,10 +723,13 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
             ),
 
             // Selected opening bottom drawer
-            if (activeOp != null && _selectedOpening != null)
+            if (activeOp != null && _selectedOpening != null && !_isClosed)
               _OpeningInspectorBar(
                 opening: activeOp,
                 wallCode: _room.walls[_selectedOpening!.wallIndex].code,
+                wallLengthM: _selectedOpening!.wallIndex < frames.length
+                    ? frames[_selectedOpening!.wallIndex].lengthM
+                    : 0.0,
                 onUpdate: (updatedOp) {
                   final wIdx = _selectedOpening!.wallIndex;
                   final walls = [..._room.walls];
@@ -780,12 +828,14 @@ class _DraggableOpeningPaletteChip extends StatelessWidget {
 class _OpeningInspectorBar extends StatefulWidget {
   final WallOpening opening;
   final String wallCode;
+  final double wallLengthM;
   final ValueChanged<WallOpening> onUpdate;
   final VoidCallback onDelete;
 
   const _OpeningInspectorBar({
     required this.opening,
     required this.wallCode,
+    required this.wallLengthM,
     required this.onUpdate,
     required this.onDelete,
   });
@@ -795,13 +845,33 @@ class _OpeningInspectorBar extends StatefulWidget {
 }
 
 class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
+  late TextEditingController _labelCtrl;
+  late TextEditingController _offsetCtrl;
   late TextEditingController _wCtrl;
   late TextEditingController _hCtrl;
   late TextEditingController _hpCtrl;
 
+  String _fmtOffset(double v) => v.toStringAsFixed(3);
+
+  void _syncCtrl(TextEditingController ctrl, String next, {bool numeric = false}) {
+    if (ctrl.text == next) return;
+    if (numeric) {
+      final a = double.tryParse(ctrl.text.replaceAll(',', '.'));
+      final b = double.tryParse(next.replaceAll(',', '.'));
+      if (a != null && b != null && (a - b).abs() < 1e-4) return;
+    }
+    ctrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
+    _labelCtrl = TextEditingController(text: widget.opening.label);
+    _offsetCtrl =
+        TextEditingController(text: _fmtOffset(widget.opening.offsetM));
     _wCtrl = TextEditingController(text: widget.opening.widthM);
     _hCtrl = TextEditingController(text: widget.opening.heightM);
     _hpCtrl = TextEditingController(text: widget.opening.sillHeightM);
@@ -811,14 +881,35 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
   void didUpdateWidget(covariant _OpeningInspectorBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.opening.id != widget.opening.id) {
+      _labelCtrl.text = widget.opening.label;
+      _offsetCtrl.text = _fmtOffset(widget.opening.offsetM);
       _wCtrl.text = widget.opening.widthM;
       _hCtrl.text = widget.opening.heightM;
       _hpCtrl.text = widget.opening.sillHeightM;
+    } else {
+      if (oldWidget.opening.label != widget.opening.label) {
+        _syncCtrl(_labelCtrl, widget.opening.label);
+      }
+      if ((oldWidget.opening.offsetM - widget.opening.offsetM).abs() > 1e-4) {
+        _syncCtrl(_offsetCtrl, _fmtOffset(widget.opening.offsetM),
+            numeric: true);
+      }
+      if (oldWidget.opening.widthM != widget.opening.widthM) {
+        _syncCtrl(_wCtrl, widget.opening.widthM, numeric: true);
+      }
+      if (oldWidget.opening.heightM != widget.opening.heightM) {
+        _syncCtrl(_hCtrl, widget.opening.heightM, numeric: true);
+      }
+      if (oldWidget.opening.sillHeightM != widget.opening.sillHeightM) {
+        _syncCtrl(_hpCtrl, widget.opening.sillHeightM, numeric: true);
+      }
     }
   }
 
   @override
   void dispose() {
+    _labelCtrl.dispose();
+    _offsetCtrl.dispose();
     _wCtrl.dispose();
     _hCtrl.dispose();
     _hpCtrl.dispose();
@@ -844,6 +935,23 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
                 '${isDoor ? "Porta" : "Finestra"} ${widget.opening.label} su ${widget.wallCode}',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
+              const SizedBox(width: 8),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                  isDoor ? Icons.window_outlined : Icons.door_front_door_outlined,
+                  size: 14,
+                ),
+                label: Text(
+                  isDoor ? 'Passa a Finestra' : 'Passa a Porta',
+                  style: const TextStyle(fontSize: 11),
+                ),
+                onPressed: () => widget.onUpdate(
+                  widget.opening.copyWith(
+                    kind: isDoor ? OpeningKind.finestra : OpeningKind.porta,
+                  ),
+                ),
+              ),
               const Spacer(),
               IconButton(
                 onPressed: widget.onDelete,
@@ -852,6 +960,54 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _labelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Sigla (es. P1)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) =>
+                      widget.onUpdate(widget.opening.copyWith(label: v)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _offsetCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Dist. da spigolo (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final parsed = double.tryParse(v.replaceAll(',', '.'));
+                    if (parsed == null) return;
+                    final w = parseNumericMeasureM(widget.opening.widthM) ?? 0.8;
+                    final maxOff = widget.wallLengthM > 0
+                        ? math.max(0.0, widget.wallLengthM - w)
+                        : parsed;
+                    final clamped =
+                        parsed.clamp(0.0, math.max(0.0, maxOff)).toDouble();
+                    widget.onUpdate(
+                      widget.opening.copyWith(
+                        offsetM: (clamped * 1000).round() / 1000.0,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
@@ -864,8 +1020,10 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
                     isDense: true,
                     border: OutlineInputBorder(),
                   ),
-                  onChanged: (v) =>
-                      widget.onUpdate(widget.opening.copyWith(widthM: v)),
+                  onChanged: (v) => widget.onUpdate(
+                    widget.opening
+                        .copyWith(widthM: sanitizeDistoMeasureInput(v)),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -879,8 +1037,10 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
                     isDense: true,
                     border: OutlineInputBorder(),
                   ),
-                  onChanged: (v) =>
-                      widget.onUpdate(widget.opening.copyWith(heightM: v)),
+                  onChanged: (v) => widget.onUpdate(
+                    widget.opening
+                        .copyWith(heightM: sanitizeDistoMeasureInput(v)),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -895,8 +1055,10 @@ class _OpeningInspectorBarState extends State<_OpeningInspectorBar> {
                     isDense: true,
                     border: OutlineInputBorder(),
                   ),
-                  onChanged: (v) =>
-                      widget.onUpdate(widget.opening.copyWith(sillHeightM: v)),
+                  onChanged: (v) => widget.onUpdate(
+                    widget.opening
+                        .copyWith(sillHeightM: sanitizeDistoMeasureInput(v)),
+                  ),
                 ),
               ),
             ],
@@ -1054,9 +1216,33 @@ class _ScaledPlanPainter extends CustomPainter {
         isSelWall ? const Color(0xFFE30613) : const Color(0xFF475569),
       );
 
-      // Openings on this wall
-      for (final op in room.walls[i].openings) {
-        _drawOpening(canvas, f, op, op.id == selectedOpeningId);
+      // Openings on this wall (CAD openings, or proportional preview from wall.segments)
+      if (room.walls[i].openings.isNotEmpty) {
+        for (final op in room.walls[i].openings) {
+          _drawOpening(canvas, f, op, op.id == selectedOpeningId);
+        }
+      } else {
+        for (final rop in resolveWallOpeningsForRender(room.walls[i], f.lengthM)) {
+          final tempOp = WallOpening(
+            id: rop.id,
+            kind: rop.kind,
+            label: rop.label,
+            offsetM: rop.offsetM,
+            widthM: rop.widthM.toStringAsFixed(3),
+            heightM: rop.heightM,
+            sillHeightM: rop.sillHeightM,
+            hingeSide: rop.hingeSide,
+            swingSide: rop.swingSide,
+          );
+          _drawOpening(
+            canvas,
+            f,
+            tempOp,
+            false,
+            isPortafinestra: rop.isPortafinestra,
+            isSegmentPreview: true,
+          );
+        }
       }
     }
 
@@ -1098,9 +1284,12 @@ class _ScaledPlanPainter extends CustomPainter {
     Canvas canvas,
     OutwardWallFrame f,
     WallOpening op,
-    bool highlighted,
-  ) {
-    final w = parseNumericMeasureM(op.widthM) ?? 0.8;
+    bool highlighted, {
+    bool isPortafinestra = false,
+    bool isSegmentPreview = false,
+  }) {
+    final rawW = parseNumericMeasureM(op.widthM) ?? 0.8;
+    final w = math.min(f.lengthM, math.max(0.05, rawW));
     final start = op.offsetM.clamp(0.0, math.max(0.0, f.lengthM - w)).toDouble();
     final end = start + w;
     final iA = Point2D(f.innerA.x + f.ux * start, f.innerA.y + f.uy * start);
@@ -1114,20 +1303,26 @@ class _ScaledPlanPainter extends CustomPainter {
       ..lineTo(_toPx(oB).dx, _toPx(oB).dy)
       ..lineTo(_toPx(oA).dx, _toPx(oA).dy)
       ..close();
-    canvas.drawPath(clearQuad, Paint()..color = Colors.white);
+    canvas.drawPath(
+      clearQuad,
+      Paint()..color = isSegmentPreview ? const Color(0xFFF8FAFC) : Colors.white,
+    );
 
+    final baseColor = highlighted
+        ? const Color(0xFFE30613)
+        : (op.kind == OpeningKind.porta
+            ? const Color(0xFFD97706)
+            : (isPortafinestra
+                ? const Color(0xFF0369A1)
+                : const Color(0xFF0284C7)));
     final stroke = Paint()
-      ..color = highlighted
-          ? const Color(0xFFE30613)
-          : (op.kind == OpeningKind.porta
-              ? const Color(0xFFD97706)
-              : const Color(0xFF0284C7))
+      ..color = isSegmentPreview ? baseColor.withAlpha(200) : baseColor
       ..strokeWidth = highlighted ? 2.4 : 1.7;
 
     canvas.drawLine(_toPx(iA), _toPx(oA), stroke);
     canvas.drawLine(_toPx(iB), _toPx(oB), stroke);
 
-    if (op.kind == OpeningKind.finestra) {
+    if (op.kind == OpeningKind.finestra || isPortafinestra) {
       canvas.drawLine(_toPx(iA), _toPx(iB), stroke);
       canvas.drawLine(_toPx(oA), _toPx(oB), stroke);
       final g1A = Point2D(
@@ -1140,7 +1335,18 @@ class _ScaledPlanPainter extends CustomPainter {
           iB.x + f.outX * f.thicknessM * 0.58, iB.y + f.outY * f.thicknessM * 0.58);
       canvas.drawLine(_toPx(g1A), _toPx(g1B), stroke);
       canvas.drawLine(_toPx(g2A), _toPx(g2B), stroke);
-    } else {
+    }
+
+    if (op.kind == OpeningKind.porta || isPortafinestra) {
+      final swingColor = (highlighted
+              ? const Color(0xFFE30613)
+              : const Color(0xFFD97706))
+          .withAlpha(isSegmentPreview ? 140 : 170);
+      final leafPaint = Paint()
+        ..color = isSegmentPreview
+            ? const Color(0xFFD97706).withAlpha(190)
+            : stroke.color
+        ..strokeWidth = highlighted ? 2.4 : 1.7;
       final swingVec = op.swingSide == OpeningSwingSide.inward
           ? Point2D(f.inX, f.inY)
           : Point2D(f.outX, f.outY);
@@ -1154,7 +1360,7 @@ class _ScaledPlanPainter extends CustomPainter {
       final hPx = _toPx(hinge);
       final lPx = _toPx(latch);
       final tPx = _toPx(tip);
-      canvas.drawLine(hPx, tPx, stroke);
+      canvas.drawLine(hPx, tPx, leafPaint);
 
       final rPx = w * tf.scale;
       final a1 = math.atan2(lPx.dy - hPx.dy, lPx.dx - hPx.dx);
@@ -1172,7 +1378,7 @@ class _ScaledPlanPainter extends CustomPainter {
         sweep,
         false,
         Paint()
-          ..color = stroke.color.withAlpha(170)
+          ..color = swingColor
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4,
       );

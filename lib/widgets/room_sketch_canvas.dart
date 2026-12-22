@@ -45,6 +45,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
 
   int? _draggingVertexIdx;
   Offset? _dragFingerLocal;
+  Offset? _dragStartPos;
+  List<Offset>? _liveDragPts;
   bool _isFreehandDrawing = false;
   bool _isPinchingOrPanningPhoto = false;
   bool _photoLocked = false;
@@ -228,7 +230,11 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     _startFocalLocal = pos;
 
     // Two-finger pinch-zoom & pan always moves the photo when unlocked
-    if (isPhotoMode && hasPhoto && !_photoLocked && details.pointerCount >= 2) {
+    if (isPhotoMode &&
+        hasPhoto &&
+        !_photoLocked &&
+        !widget.isClosed &&
+        details.pointerCount >= 2) {
       setState(() {
         _draggingVertexIdx = null;
         _dragFingerLocal = null;
@@ -238,15 +244,16 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       return;
     }
 
+    final displayData = _computeSketchDisplayData(widget.room, size);
+    final displayPts = displayData.pts;
+
     if (!(isPhotoMode && _panPhotoToolActive && !_photoLocked) &&
         !widget.isClosed) {
       int? hitIdx;
       double bestDist = 32.0;
-      for (int i = 0; i < verts.length; i++) {
-        final vx = (verts[i].xPct / 100.0) * size.width;
-        final vy = (verts[i].yPct / 100.0) * size.height;
-        final dx = pos.dx - vx;
-        final dy = pos.dy - vy;
+      for (int i = 0; i < displayPts.length && i < verts.length; i++) {
+        final dx = pos.dx - displayPts[i].dx;
+        final dy = pos.dy - displayPts[i].dy;
         final d = math.sqrt(dx * dx + dy * dy);
         if (d < bestDist) {
           bestDist = d;
@@ -258,6 +265,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
         setState(() {
           _draggingVertexIdx = hitIdx;
           _dragFingerLocal = pos;
+          _dragStartPos = pos;
+          _liveDragPts = [...displayPts];
           _isFreehandDrawing = false;
           _isPinchingOrPanningPhoto = false;
         });
@@ -265,7 +274,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       }
     }
 
-    if (isPhotoMode && hasPhoto && !_photoLocked) {
+    if (isPhotoMode && hasPhoto && !_photoLocked && !widget.isClosed) {
       setState(() {
         _isPinchingOrPanningPhoto = true;
       });
@@ -291,6 +300,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     if (isPhotoMode &&
         hasPhoto &&
         !_photoLocked &&
+        !widget.isClosed &&
         details.pointerCount >= 2 &&
         !_isPinchingOrPanningPhoto) {
       setState(() {
@@ -307,14 +317,32 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
 
     if (_draggingVertexIdx != null) {
       final idx = _draggingVertexIdx!;
-      final xPct =
-          ((pos.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
-      final yPct =
-          ((pos.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
-      final next = [...widget.room.sketchVertices];
-      next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
-      setState(() => _dragFingerLocal = pos);
-      widget.onChangeVertices(next);
+      final isPhoto = widget.room.sketchMode == 'PHOTO';
+      if (isPhoto) {
+        final xPct =
+            ((pos.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
+        final yPct =
+            ((pos.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
+        final next = [...widget.room.sketchVertices];
+        next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
+        setState(() => _dragFingerLocal = pos);
+        widget.onChangeVertices(next);
+      } else {
+        final clamped = Offset(
+          pos.dx.clamp(12.0, math.max(12.0, size.width - 12.0)).toDouble(),
+          pos.dy.clamp(12.0, math.max(12.0, size.height - 12.0)).toDouble(),
+        );
+        final nextPts = _liveDragPts != null
+            ? [..._liveDragPts!]
+            : _computeSketchDisplayData(widget.room, size).pts;
+        if (idx < nextPts.length) {
+          nextPts[idx] = clamped;
+        }
+        setState(() {
+          _dragFingerLocal = clamped;
+          _liveDragPts = nextPts;
+        });
+      }
       return;
     }
 
@@ -343,7 +371,45 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
 
   void _onScaleEnd(ScaleEndDetails details, Size size) {
     final wasPhotoGesture = _isPinchingOrPanningPhoto;
-    if (_isFreehandDrawing && _freehandStroke.length >= 8) {
+    final draggedIdx = _draggingVertexIdx;
+    final draggedPts = _liveDragPts;
+    final dragStart = _dragStartPos;
+    final dragEnd = _dragFingerLocal;
+
+    if (draggedIdx != null &&
+        widget.room.sketchMode != 'PHOTO' &&
+        draggedPts != null &&
+        draggedPts.length == widget.room.sketchVertices.length &&
+        dragStart != null &&
+        dragEnd != null) {
+      final moved = (dragEnd - dragStart).distance;
+      if (moved > 4.0) {
+        double minX = double.infinity, maxX = double.negativeInfinity;
+        double minY = double.infinity, maxY = double.negativeInfinity;
+        for (final p in draggedPts) {
+          if (p.dx < minX) minX = p.dx;
+          if (p.dx > maxX) maxX = p.dx;
+          if (p.dy < minY) minY = p.dy;
+          if (p.dy > maxY) maxY = p.dy;
+        }
+        final span = math.max(10.0, math.max(maxX - minX, maxY - minY));
+        final cx = (minX + maxX) / 2.0;
+        final cy = (minY + maxY) / 2.0;
+        const targetSpan = 72.0;
+        final normScale = targetSpan / span;
+        final next = List.generate(draggedPts.length, (i) {
+          final p = draggedPts[i];
+          final xPct = (50.0 + (p.dx - cx) * normScale)
+              .clamp(6.0, 94.0)
+              .toDouble();
+          final yPct = (50.0 + (p.dy - cy) * normScale)
+              .clamp(6.0, 94.0)
+              .toDouble();
+          return widget.room.sketchVertices[i].copyWith(xPct: xPct, yPct: yPct);
+        });
+        widget.onChangeVertices(next);
+      }
+    } else if (_isFreehandDrawing && _freehandStroke.length >= 8) {
       final normalized = normalizeFreehandStrokeToVertices(
         _freehandStroke.map((o) => Point2D(o.dx, o.dy)).toList(),
         size.width,
@@ -357,6 +423,8 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     setState(() {
       _draggingVertexIdx = null;
       _dragFingerLocal = null;
+      _dragStartPos = null;
+      _liveDragPts = null;
       _isFreehandDrawing = false;
       _isPinchingOrPanningPhoto = false;
       _freehandStroke = [];
@@ -367,7 +435,9 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
   }
 
   void _onDoubleTapPhoto(Size size) {
-    if (widget.room.sketchMode != 'PHOTO' || _photoLocked) return;
+    if (widget.room.sketchMode != 'PHOTO' || _photoLocked || widget.isClosed) {
+      return;
+    }
     if ((_liveZoom - 1.0).abs() > 0.15) {
       _commitTransform(zoom: 1.0, panX: 0.0, panY: 0.0);
     } else {
@@ -377,16 +447,13 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
 
   void _handleTapDown(TapDownDetails details, Size size) {
     final pos = details.localPosition;
-    final verts = widget.room.sketchVertices;
+    final pts = _computeSketchDisplayData(widget.room, size).pts;
     final walls = widget.room.walls;
-    for (int i = 0; i < verts.length && i < walls.length; i++) {
-      final a = Point2D((verts[i].xPct / 100.0) * size.width,
-          (verts[i].yPct / 100.0) * size.height);
-      final b = Point2D(
-          (verts[(i + 1) % verts.length].xPct / 100.0) * size.width,
-          (verts[(i + 1) % verts.length].yPct / 100.0) * size.height);
+    for (int i = 0; i < pts.length && i < walls.length; i++) {
+      final a = Point2D(pts[i].dx, pts[i].dy);
+      final b = Point2D(pts[(i + 1) % pts.length].dx, pts[(i + 1) % pts.length].dy);
       final proj = projectPointOntoSegment(Point2D(pos.dx, pos.dy), a, b);
-      if (proj.dist < 18.0) {
+      if (proj.dist < 20.0) {
         widget.onSelectWall(walls[i].id);
         return;
       }
@@ -477,7 +544,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                       : Icons.gps_fixed,
                   label: _panPhotoToolActive ? 'Sposta foto' : 'Vertici',
                   accent: _panPhotoToolActive,
-                  onTap: _photoLocked
+                  onTap: (_photoLocked || widget.isClosed)
                       ? null
                       : () => setState(
                           () => _panPhotoToolActive = !_panPhotoToolActive),
@@ -485,10 +552,12 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                 _SmallToolBtn(
                   icon: _photoLocked ? Icons.lock : Icons.lock_open,
                   label: _photoLocked ? 'Sblocca' : 'Blocca',
-                  onTap: () => setState(() {
-                    _photoLocked = !_photoLocked;
-                    if (_photoLocked) _panPhotoToolActive = false;
-                  }),
+                  onTap: widget.isClosed
+                      ? null
+                      : () => setState(() {
+                            _photoLocked = !_photoLocked;
+                            if (_photoLocked) _panPhotoToolActive = false;
+                          }),
                 ),
                 _SmallToolBtn(
                   icon: Icons.photo_camera_outlined,
@@ -537,7 +606,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                   constraints:
                       const BoxConstraints(minWidth: 30, minHeight: 30),
                   tooltip: 'Riduci zoom',
-                  onPressed: _photoLocked
+                  onPressed: (_photoLocked || widget.isClosed)
                       ? null
                       : () => _commitTransform(zoom: _liveZoom - 0.25),
                   icon: const Icon(Icons.zoom_out, size: 18),
@@ -557,10 +626,10 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                       value: _liveZoom.clamp(_minZoom, _maxZoom),
                       min: _minZoom,
                       max: _maxZoom,
-                      onChanged: _photoLocked
+                      onChanged: (_photoLocked || widget.isClosed)
                           ? null
                           : (v) => setState(() => _liveZoom = v),
-                      onChangeEnd: _photoLocked
+                      onChangeEnd: (_photoLocked || widget.isClosed)
                           ? null
                           : (v) => _commitTransform(zoom: v),
                     ),
@@ -572,7 +641,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                   constraints:
                       const BoxConstraints(minWidth: 30, minHeight: 30),
                   tooltip: 'Aumenta zoom',
-                  onPressed: _photoLocked
+                  onPressed: (_photoLocked || widget.isClosed)
                       ? null
                       : () => _commitTransform(zoom: _liveZoom + 0.25),
                   icon: const Icon(Icons.zoom_in, size: 18),
@@ -596,7 +665,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                     constraints:
                         const BoxConstraints(minWidth: 30, minHeight: 30),
                     tooltip: 'Centra e ripristina zoom',
-                    onPressed: _photoLocked
+                    onPressed: (_photoLocked || widget.isClosed)
                         ? null
                         : () => _commitTransform(
                               zoom: 1.0,
@@ -722,6 +791,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                           activeWallId: widget.activeWallId,
                           draggingIdx: _draggingVertexIdx,
                           dragFingerLocal: _dragFingerLocal,
+                          liveDragPts: _liveDragPts,
                           freehandStroke: _freehandStroke,
                           isDarkTheme: isDark,
                           decodedPhoto: isPhotoMode ? _decodedPhoto : null,
@@ -787,11 +857,140 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
   }
 }
 
+class _SketchDisplayData {
+  final List<Offset> pts;
+  final List<OutwardWallFrame> frames;
+  final bool isScaled;
+  final bool hasMeasuredWalls;
+  final double scale;
+  final double offsetX;
+  final double offsetY;
+
+  const _SketchDisplayData({
+    required this.pts,
+    required this.frames,
+    required this.isScaled,
+    required this.hasMeasuredWalls,
+    required this.scale,
+    required this.offsetX,
+    required this.offsetY,
+  });
+
+  Offset worldToPx(Point2D p) => Offset(p.x * scale + offsetX, p.y * scale + offsetY);
+}
+
+_SketchDisplayData _computeSketchDisplayData(InternalRoom room, Size size) {
+  final verts = room.sketchVertices;
+  if (verts.length < 3) {
+    return const _SketchDisplayData(
+      pts: [],
+      frames: [],
+      isScaled: false,
+      hasMeasuredWalls: false,
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+    );
+  }
+
+  if (room.sketchMode == 'PHOTO') {
+    final pts = verts
+        .map((v) => Offset(
+            (v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height))
+        .toList();
+    return _SketchDisplayData(
+      pts: pts,
+      frames: const [],
+      isScaled: false,
+      hasMeasuredWalls: room.walls.any((w) => evaluateWallChain(w).effectiveLengthM != null),
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+    );
+  }
+
+  final solved = solveRoomPolygon(room);
+  final poly = solved.vertices;
+  if (poly.length < 3) {
+    final pts = verts
+        .map((v) => Offset(
+            (v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height))
+        .toList();
+    return _SketchDisplayData(
+      pts: pts,
+      frames: const [],
+      isScaled: false,
+      hasMeasuredWalls: false,
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+    );
+  }
+
+  final hasMeasured =
+      room.walls.any((w) => evaluateWallChain(w).effectiveLengthM != null);
+  final thicknesses = room.walls
+      .map((w) =>
+          parseNumericMeasureM(w.thicknessM) ??
+          double.parse(defaultWallThicknessM))
+      .toList();
+  final frames = hasMeasured
+      ? computeOutwardEdgeFrames(poly, thicknesses)
+      : const <OutwardWallFrame>[];
+
+  double minX = double.infinity, maxX = double.negativeInfinity;
+  double minY = double.infinity, maxY = double.negativeInfinity;
+  if (frames.isNotEmpty) {
+    for (final f in frames) {
+      for (final p in [f.innerA, f.innerB, f.outerA, f.outerB]) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+  } else {
+    for (final p in poly) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+
+  final spanX = math.max(0.5, maxX - minX);
+  final spanY = math.max(0.5, maxY - minY);
+  const padX = 48.0;
+  const padTop = 36.0;
+  const padBottom = 44.0;
+  final availW = math.max(40.0, size.width - padX * 2);
+  final availH = math.max(40.0, size.height - padTop - padBottom);
+  final scale = math.min(availW / spanX, availH / spanY);
+  final offsetX = (size.width - spanX * scale) / 2.0 - minX * scale;
+  final offsetY =
+      padTop + (availH - spanY * scale) / 2.0 - minY * scale;
+
+  final pts = poly
+      .map((p) => Offset(p.x * scale + offsetX, p.y * scale + offsetY))
+      .toList();
+
+  return _SketchDisplayData(
+    pts: pts,
+    frames: frames,
+    isScaled: true,
+    hasMeasuredWalls: hasMeasured,
+    scale: scale,
+    offsetX: offsetX,
+    offsetY: offsetY,
+  );
+}
+
 class _RoomSketchPainter extends CustomPainter {
   final InternalRoom room;
   final String? activeWallId;
   final int? draggingIdx;
   final Offset? dragFingerLocal;
+  final List<Offset>? liveDragPts;
   final List<Offset> freehandStroke;
   final bool isDarkTheme;
   final ui.Image? decodedPhoto;
@@ -804,6 +1003,7 @@ class _RoomSketchPainter extends CustomPainter {
     required this.activeWallId,
     required this.draggingIdx,
     required this.dragFingerLocal,
+    required this.liveDragPts,
     required this.freehandStroke,
     required this.isDarkTheme,
     required this.decodedPhoto,
@@ -814,16 +1014,61 @@ class _RoomSketchPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    _drawGrid(canvas, size, 1.0);
-
     final verts = room.sketchVertices;
-    if (verts.length < 3) return;
-    final pts = verts
-        .map((v) => Offset(
-            (v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height))
-        .toList();
+    final data = _computeSketchDisplayData(room, size);
+    final isDraggingScaled =
+        data.isScaled && draggingIdx != null && liveDragPts != null;
+    final pts = isDraggingScaled ? liveDragPts! : data.pts;
 
-    _drawSceneGeometry(canvas, size, pts, verts, zoomCompensation: 1.0);
+    double? metricStep;
+    if (data.isScaled && data.hasMeasuredWalls && data.scale > 0) {
+      metricStep = data.scale >= 72
+          ? 0.5
+          : (data.scale >= 30 ? 1.0 : 2.0);
+      _drawMetricGrid(canvas, size, data, metricStep, 1.0);
+    } else {
+      _drawGrid(canvas, size, 1.0);
+    }
+
+    if (verts.length < 3 || pts.length < 3) return;
+
+    _drawSceneGeometry(
+      canvas,
+      size,
+      pts,
+      verts,
+      displayData: isDraggingScaled ? null : data,
+      zoomCompensation: 1.0,
+    );
+
+    // Subtle scale indicator badge in DRAW mode once measures are entered
+    if (data.isScaled && data.hasMeasuredWalls && metricStep != null) {
+      final stepLbl = metricStep == 0.5
+          ? '0.5 m'
+          : (metricStep == 1.0 ? '1 m' : '2 m');
+      final tp = TextPainter(
+        text: TextSpan(
+          text: 'SCALA 1:1 · griglia $stepLbl',
+          style: TextStyle(
+            color: isDarkTheme ? const Color(0xFF94A3B8) : const Color(0xFF475569),
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final bg = RRect.fromRectAndRadius(
+        Rect.fromLTWH(8, 8, tp.width + 12, tp.height + 6),
+        const Radius.circular(6),
+      );
+      canvas.drawRRect(
+        bg,
+        Paint()
+          ..color = (isDarkTheme ? const Color(0xFF1E293B) : Colors.white)
+              .withAlpha(220),
+      );
+      tp.paint(canvas, const Offset(14, 11));
+    }
 
     // Freehand stroke
     if (freehandStroke.length > 1) {
@@ -842,7 +1087,7 @@ class _RoomSketchPainter extends CustomPainter {
     }
 
     // Technical surveyor crosshair vertices with 45-degree leader tags
-    for (int i = 0; i < pts.length; i++) {
+    for (int i = 0; i < pts.length && i < verts.length; i++) {
       final p = pts[i];
       final isDrag = draggingIdx == i;
       _drawSurveyorPin(canvas, p, verts[i].label, isDrag);
@@ -851,10 +1096,19 @@ class _RoomSketchPainter extends CustomPainter {
     // Precision Loupe Magnifier HUD (2.8x) while dragging a vertex
     if (draggingIdx != null &&
         draggingIdx! >= 0 &&
-        draggingIdx! < pts.length) {
+        draggingIdx! < pts.length &&
+        draggingIdx! < verts.length) {
       final dragPt = pts[draggingIdx!];
       final label = verts[draggingIdx!].label;
-      _drawMagnifyingLoupe(canvas, size, dragPt, label, pts, verts);
+      _drawMagnifyingLoupe(
+        canvas,
+        size,
+        dragPt,
+        label,
+        pts,
+        verts,
+        isDraggingScaled ? null : data,
+      );
     }
   }
 
@@ -870,11 +1124,46 @@ class _RoomSketchPainter extends CustomPainter {
     }
   }
 
+  void _drawMetricGrid(
+    Canvas canvas,
+    Size size,
+    _SketchDisplayData data,
+    double stepM,
+    double zoomComp,
+  ) {
+    final minor = Paint()
+      ..color = (isDarkTheme ? Colors.white : Colors.black).withAlpha(14)
+      ..strokeWidth = 0.8 / zoomComp;
+    final major = Paint()
+      ..color = (isDarkTheme ? Colors.white : Colors.black).withAlpha(26)
+      ..strokeWidth = 1.1 / zoomComp;
+
+    final leftW = (-data.offsetX / data.scale / stepM).floorToDouble() * stepM;
+    final rightW =
+        ((size.width - data.offsetX) / data.scale / stepM).ceilToDouble() * stepM;
+    for (double x = leftW; x <= rightW; x += stepM) {
+      final isMajor = stepM >= 1.0 || ((x * 2).round() % 2 == 0);
+      final px = x * data.scale + data.offsetX;
+      canvas.drawLine(
+          Offset(px, 0), Offset(px, size.height), isMajor ? major : minor);
+    }
+    final topW = (-data.offsetY / data.scale / stepM).floorToDouble() * stepM;
+    final bottomW =
+        ((size.height - data.offsetY) / data.scale / stepM).ceilToDouble() * stepM;
+    for (double y = topW; y <= bottomW; y += stepM) {
+      final isMajor = stepM >= 1.0 || ((y * 2).round() % 2 == 0);
+      final py = y * data.scale + data.offsetY;
+      canvas.drawLine(
+          Offset(0, py), Offset(size.width, py), isMajor ? major : minor);
+    }
+  }
+
   void _drawSceneGeometry(
     Canvas canvas,
     Size size,
     List<Offset> pts,
     List<RoomSketchVertex> verts, {
+    _SketchDisplayData? displayData,
     required double zoomCompensation,
     bool drawWallBadges = true,
   }) {
@@ -885,8 +1174,11 @@ class _RoomSketchPainter extends CustomPainter {
     polyPath.close();
     canvas.drawPath(
       polyPath,
-      Paint()..color = const Color(0xFFE30613).withAlpha(20),
+      Paint()..color = const Color(0xFFE30613).withAlpha(18),
     );
+
+    final cx = pts.fold<double>(0, (s, p) => s + p.dx) / pts.length;
+    final cy = pts.fold<double>(0, (s, p) => s + p.dy) / pts.length;
 
     // Diagonals
     final diagPaint = Paint()
@@ -900,12 +1192,19 @@ class _RoomSketchPainter extends CustomPainter {
             dash: 6.0 / zoomCompensation, gap: 4.0 / zoomCompensation);
         if (drawWallBadges) {
           final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
-          _drawBadge(canvas, mid, d.code, const Color(0xFF0284C7));
+          final dLen = parseNumericMeasureM(d.lengthM);
+          final dText = dLen != null ? '${d.code}: ${dLen.toStringAsFixed(2)}m' : d.code;
+          _drawBadge(canvas, mid, dText, const Color(0xFF0284C7));
         }
       }
     }
 
-    // Walls
+    // Walls (double-line scaled thickness when in DRAW mode with measures)
+    final frames = displayData?.frames ?? const <OutwardWallFrame>[];
+    final hasFrames = displayData != null &&
+        displayData.isScaled &&
+        frames.length == pts.length;
+
     for (int i = 0; i < pts.length; i++) {
       final a = pts[i];
       final b = pts[(i + 1) % pts.length];
@@ -914,27 +1213,300 @@ class _RoomSketchPainter extends CustomPainter {
       final ev = wall != null ? evaluateWallChain(wall) : null;
       final hasLen = ev?.effectiveLengthM != null;
 
-      final wallPaint = Paint()
-        ..color = isActive
+      if (hasFrames && wall != null) {
+        final f = frames[i];
+        final quad = Path()
+          ..moveTo(displayData.worldToPx(f.innerA).dx,
+              displayData.worldToPx(f.innerA).dy)
+          ..lineTo(displayData.worldToPx(f.innerB).dx,
+              displayData.worldToPx(f.innerB).dy)
+          ..lineTo(displayData.worldToPx(f.outerB).dx,
+              displayData.worldToPx(f.outerB).dy)
+          ..lineTo(displayData.worldToPx(f.outerA).dx,
+              displayData.worldToPx(f.outerA).dy)
+          ..close();
+        canvas.drawPath(
+          quad,
+          Paint()
+            ..color = isActive
+                ? const Color(0xFFFCA5A5).withAlpha(185)
+                : (hasLen
+                    ? const Color(0xFFBBF7D0).withAlpha(185)
+                    : const Color(0xFFCBD5E1).withAlpha(165)),
+        );
+        final lineColor = isActive
             ? const Color(0xFFE30613)
-            : (hasLen ? const Color(0xFF16A34A) : const Color(0xFF334155))
-        ..strokeWidth = (isActive ? 4.2 : 2.8) / zoomCompensation
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(a, b, wallPaint);
+            : (hasLen ? const Color(0xFF15803D) : const Color(0xFF334155));
+        final linePaint = Paint()
+          ..color = lineColor
+          ..strokeWidth = (isActive ? 2.2 : 1.5) / zoomCompensation;
+        canvas.drawLine(
+            displayData.worldToPx(f.innerA),
+            displayData.worldToPx(f.innerB),
+            linePaint);
+        canvas.drawLine(
+            displayData.worldToPx(f.outerA),
+            displayData.worldToPx(f.outerB),
+            linePaint);
+
+        // Draw proportional doors & windows inside true wall thickness
+        final resolvedOps = resolveWallOpeningsForRender(wall, f.lengthM);
+        for (final op in resolvedOps) {
+          _drawScaledFrameOpening(
+            canvas,
+            displayData,
+            f,
+            op,
+            zoomCompensation: zoomCompensation,
+            drawLabel: drawWallBadges,
+          );
+        }
+      } else {
+        final wallPaint = Paint()
+          ..color = isActive
+              ? const Color(0xFFE30613)
+              : (hasLen ? const Color(0xFF16A34A) : const Color(0xFF334155))
+          ..strokeWidth = (isActive ? 4.2 : 2.8) / zoomCompensation
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(a, b, wallPaint);
+
+        // Draw proportional doors & windows along PHOTO/unscaled edge using measured wall length
+        if (wall != null && ev?.effectiveLengthM != null) {
+          final wLenM = ev!.effectiveLengthM!;
+          final resolvedOps = resolveWallOpeningsForRender(wall, wLenM);
+          if (resolvedOps.isNotEmpty) {
+            _drawEdgeNormalizedOpenings(
+              canvas,
+              a,
+              b,
+              Offset(cx, cy),
+              wLenM,
+              resolvedOps,
+              zoomCompensation: zoomCompensation,
+            );
+          }
+        }
+      }
 
       if (drawWallBadges && wall != null) {
         final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
+        var badgePos = mid;
+        if (hasFrames) {
+          final f = frames[i];
+          final edgeOut = f.thicknessM * displayData.scale + 16.0;
+          badgePos = Offset(
+            mid.dx + f.outX * edgeOut,
+            mid.dy + f.outY * edgeOut,
+          );
+        } else {
+          final ox = mid.dx - cx;
+          final oy = mid.dy - cy;
+          final om = math.sqrt(ox * ox + oy * oy);
+          if (om > 1.0) {
+            badgePos = Offset(mid.dx + (ox / om) * 14.0, mid.dy + (oy / om) * 14.0);
+          }
+        }
         final label = hasLen
             ? '${wall.code}: ${ev!.effectiveLengthM!.toStringAsFixed(2)}m'
             : wall.code;
         _drawBadge(
           canvas,
-          mid,
+          badgePos,
           label,
           isActive
               ? const Color(0xFFE30613)
               : (hasLen ? const Color(0xFF15803D) : const Color(0xFF1E293B)),
         );
+      }
+    }
+  }
+
+  void _drawScaledFrameOpening(
+    Canvas canvas,
+    _SketchDisplayData data,
+    OutwardWallFrame f,
+    ResolvedWallOpening op, {
+    required double zoomCompensation,
+    required bool drawLabel,
+  }) {
+    final iA = Point2D(
+        f.innerA.x + f.ux * op.offsetM, f.innerA.y + f.uy * op.offsetM);
+    final iB = Point2D(f.innerA.x + f.ux * (op.offsetM + op.widthM),
+        f.innerA.y + f.uy * (op.offsetM + op.widthM));
+    final oA =
+        Point2D(iA.x + f.outX * f.thicknessM, iA.y + f.outY * f.thicknessM);
+    final oB =
+        Point2D(iB.x + f.outX * f.thicknessM, iB.y + f.outY * f.thicknessM);
+
+    final clearQuad = Path()
+      ..moveTo(data.worldToPx(iA).dx, data.worldToPx(iA).dy)
+      ..lineTo(data.worldToPx(iB).dx, data.worldToPx(iB).dy)
+      ..lineTo(data.worldToPx(oB).dx, data.worldToPx(oB).dy)
+      ..lineTo(data.worldToPx(oA).dx, data.worldToPx(oA).dy)
+      ..close();
+    canvas.drawPath(
+      clearQuad,
+      Paint()
+        ..color = isDarkTheme ? const Color(0xFF141210) : const Color(0xFFFAF9F6),
+    );
+
+    final opColor = op.kind == OpeningKind.porta
+        ? const Color(0xFFD97706)
+        : const Color(0xFF0284C7);
+    final stroke = Paint()
+      ..color = opColor
+      ..strokeWidth = 1.6 / zoomCompensation;
+
+    canvas.drawLine(data.worldToPx(iA), data.worldToPx(oA), stroke);
+    canvas.drawLine(data.worldToPx(iB), data.worldToPx(oB), stroke);
+
+    if (op.kind == OpeningKind.finestra || op.isPortafinestra) {
+      canvas.drawLine(data.worldToPx(iA), data.worldToPx(iB), stroke);
+      canvas.drawLine(data.worldToPx(oA), data.worldToPx(oB), stroke);
+      final g1A = Point2D(iA.x + f.outX * f.thicknessM * 0.40,
+          iA.y + f.outY * f.thicknessM * 0.40);
+      final g1B = Point2D(iB.x + f.outX * f.thicknessM * 0.40,
+          iB.y + f.outY * f.thicknessM * 0.40);
+      final g2A = Point2D(iA.x + f.outX * f.thicknessM * 0.60,
+          iA.y + f.outY * f.thicknessM * 0.60);
+      final g2B = Point2D(iB.x + f.outX * f.thicknessM * 0.60,
+          iB.y + f.outY * f.thicknessM * 0.60);
+      canvas.drawLine(data.worldToPx(g1A), data.worldToPx(g1B), stroke);
+      canvas.drawLine(data.worldToPx(g2A), data.worldToPx(g2B), stroke);
+    }
+
+    if (op.kind == OpeningKind.porta || op.isPortafinestra) {
+      final swingVec = op.swingSide == OpeningSwingSide.inward
+          ? Point2D(f.inX, f.inY)
+          : Point2D(f.outX, f.outY);
+      final hinge = op.hingeSide == OpeningHingeSide.left
+          ? (op.swingSide == OpeningSwingSide.inward ? iA : oA)
+          : (op.swingSide == OpeningSwingSide.inward ? iB : oB);
+      final latch = op.hingeSide == OpeningHingeSide.left
+          ? (op.swingSide == OpeningSwingSide.inward ? iB : oB)
+          : (op.swingSide == OpeningSwingSide.inward ? iA : oA);
+      final tip = Point2D(
+          hinge.x + swingVec.x * op.widthM, hinge.y + swingVec.y * op.widthM);
+      final hPx = data.worldToPx(hinge);
+      final lPx = data.worldToPx(latch);
+      final tPx = data.worldToPx(tip);
+      canvas.drawLine(hPx, tPx, stroke);
+
+      final rPx = op.widthM * data.scale;
+      if (rPx.isFinite && rPx >= 2.0) {
+        final a1 = math.atan2(lPx.dy - hPx.dy, lPx.dx - hPx.dx);
+        final a2 = math.atan2(tPx.dy - hPx.dy, tPx.dx - hPx.dx);
+        double sweep = a2 - a1;
+        while (sweep > math.pi) {
+          sweep -= 2 * math.pi;
+        }
+        while (sweep < -math.pi) {
+          sweep += 2 * math.pi;
+        }
+        canvas.drawArc(
+          Rect.fromCircle(center: hPx, radius: rPx),
+          a1,
+          sweep,
+          false,
+          Paint()
+            ..color = opColor.withAlpha(175)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2 / zoomCompensation,
+        );
+      }
+    }
+
+    // Small compact width tag when wide enough on screen
+    if (drawLabel && op.widthM * data.scale >= 28.0) {
+      final mid = data.worldToPx(Point2D(
+        (iA.x + iB.x) / 2.0 + f.inX * 0.24,
+        (iA.y + iB.y) / 2.0 + f.inY * 0.24,
+      ));
+      final shortPrefix = op.kind == OpeningKind.porta
+          ? 'P'
+          : (op.isPortafinestra ? 'PF' : 'F');
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '$shortPrefix ${op.widthM.toStringAsFixed(2)}',
+          style: TextStyle(
+            color: opColor,
+            fontSize: 8.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(mid.dx - tp.width / 2, mid.dy - tp.height / 2));
+    }
+  }
+
+  void _drawEdgeNormalizedOpenings(
+    Canvas canvas,
+    Offset a,
+    Offset b,
+    Offset centroid,
+    double wallLenM,
+    List<ResolvedWallOpening> ops, {
+    required double zoomCompensation,
+  }) {
+    final dx = b.dx - a.dx;
+    final dy = b.dy - a.dy;
+    final edgePx = math.sqrt(dx * dx + dy * dy);
+    if (edgePx < 6.0 || wallLenM <= 0.05) return;
+    final ux = dx / edgePx;
+    final uy = dy / edgePx;
+    double nx = -uy;
+    double ny = ux;
+    final midX = (a.dx + b.dx) / 2.0;
+    final midY = (a.dy + b.dy) / 2.0;
+    if ((centroid.dx - midX) * nx + (centroid.dy - midY) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    for (final op in ops) {
+      final t1 = (op.offsetM / wallLenM).clamp(0.0, 1.0).toDouble();
+      final t2 = ((op.offsetM + op.widthM) / wallLenM).clamp(t1, 1.0).toDouble();
+      final p1 = Offset(a.dx + dx * t1, a.dy + dy * t1);
+      final p2 = Offset(a.dx + dx * t2, a.dy + dy * t2);
+      final opColor = op.kind == OpeningKind.porta
+          ? const Color(0xFFD97706)
+          : const Color(0xFF0284C7);
+      final opPx = (t2 - t1) * edgePx;
+
+      canvas.drawLine(
+        p1,
+        p2,
+        Paint()
+          ..color = opColor
+          ..strokeWidth = 5.5 / zoomCompensation
+          ..strokeCap = StrokeCap.butt,
+      );
+      if (op.kind == OpeningKind.porta || op.isPortafinestra) {
+        final tip = Offset(p1.dx + nx * opPx, p1.dy + ny * opPx);
+        final swingPaint = Paint()
+          ..color = opColor.withAlpha(200)
+          ..strokeWidth = 1.4 / zoomCompensation
+          ..style = PaintingStyle.stroke;
+        canvas.drawLine(p1, tip, swingPaint);
+        if (opPx.isFinite && opPx >= 2.0) {
+          final a1 = math.atan2(p2.dy - p1.dy, p2.dx - p1.dx);
+          final a2 = math.atan2(tip.dy - p1.dy, tip.dx - p1.dx);
+          double sweep = a2 - a1;
+          while (sweep > math.pi) {
+            sweep -= 2 * math.pi;
+          }
+          while (sweep < -math.pi) {
+            sweep += 2 * math.pi;
+          }
+          canvas.drawArc(
+            Rect.fromCircle(center: p1, radius: opPx),
+            a1,
+            sweep,
+            false,
+            swingPaint,
+          );
+        }
       }
     }
   }
@@ -1010,6 +1582,7 @@ class _RoomSketchPainter extends CustomPainter {
     String label,
     List<Offset> pts,
     List<RoomSketchVertex> verts,
+    _SketchDisplayData? displayData,
   ) {
     const loupeRadius = 56.0;
     const loupeZoom = 2.8;
@@ -1090,6 +1663,7 @@ class _RoomSketchPainter extends CustomPainter {
       size,
       pts,
       verts,
+      displayData: displayData,
       zoomCompensation: loupeZoom,
       drawWallBadges: false,
     );

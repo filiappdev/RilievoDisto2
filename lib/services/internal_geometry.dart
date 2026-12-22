@@ -14,7 +14,11 @@ String makeInternalId(String prefix) {
 
 double? parseNumericMeasureM(String? raw) {
   if (raw == null) return null;
-  final cleaned = raw.trim().replaceAll(',', '.');
+  final cleaned = raw
+      .trim()
+      .replaceAll(',', '.')
+      .replaceAll(RegExp(r'\s*m(?:t)?\.?$', caseSensitive: false), '')
+      .trim();
   if (cleaned.isEmpty) return null;
   final n = double.tryParse(cleaned);
   return (n != null && n.isFinite && n > 0) ? n : null;
@@ -694,6 +698,187 @@ List<double> _computeInteriorAnglesDeg(List<Point2D> vertices) {
   return angles;
 }
 
+double _signedArea2(List<Point2D> pts) {
+  final n = pts.length;
+  double sum = 0;
+  for (int i = 0; i < n; i++) {
+    final a = pts[i];
+    final b = pts[(i + 1) % n];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum;
+}
+
+void _distributeAxisError(
+  List<double> adj,
+  List<Point2D> dirs,
+  List<bool> measured,
+  bool isX,
+) {
+  final n = adj.length;
+  double err = 0;
+  for (int i = 0; i < n; i++) {
+    err += (isX ? dirs[i].x : dirs[i].y) * adj[i];
+  }
+  if (err.abs() <= 1e-6) return;
+
+  bool hasUnmeasured = false;
+  for (int i = 0; i < n; i++) {
+    final comp = (isX ? dirs[i].x : dirs[i].y).abs();
+    if (!measured[i] && comp > 0.05) {
+      hasUnmeasured = true;
+      break;
+    }
+  }
+
+  final weights = List<double>.filled(n, 0.0);
+  double totalW = 0.0;
+  for (int i = 0; i < n; i++) {
+    final c = isX ? dirs[i].x : dirs[i].y;
+    if (c.abs() <= 0.05) continue;
+    if (hasUnmeasured && measured[i]) continue;
+    final w = hasUnmeasured ? (c * c) : (c * c * adj[i]);
+    weights[i] = w;
+    totalW += w;
+  }
+  if (totalW <= 1e-6) return;
+
+  for (int i = 0; i < n; i++) {
+    if (weights[i] <= 0) continue;
+    final c = isX ? dirs[i].x : dirs[i].y;
+    if (c.abs() <= 1e-6) continue;
+    final delta = -err * (weights[i] / totalW) / c;
+    adj[i] = math.max(0.05, adj[i] + delta);
+  }
+}
+
+List<Point2D> _buildProportionalEstimatedPolygon(
+  List<double> wallLengths, [
+  List<Point2D>? sketchPts,
+  List<bool>? measuredFlags,
+]) {
+  final n = wallLengths.length;
+  if (n < 3) return [];
+  final measured = (measuredFlags != null && measuredFlags.length == n)
+      ? measuredFlags
+      : List<bool>.filled(n, true);
+  final lens = wallLengths.map((l) => math.max(0.05, l)).toList();
+
+  double windingSign = 1.0;
+  if (sketchPts != null && sketchPts.length == n) {
+    final sa = _signedArea2(sketchPts);
+    if (sa.abs() > 1e-6) {
+      windingSign = sa >= 0 ? 1.0 : -1.0;
+    }
+  }
+
+  // Mirror opposite unmeasured sides on 4-wall rooms so entering L1 & L2 draws a proportional rectangle immediately.
+  if (n == 4) {
+    for (int i = 0; i < 4; i++) {
+      final opp = (i + 2) % 4;
+      if (!measured[i] && measured[opp]) {
+        lens[i] = lens[opp];
+      }
+    }
+  }
+
+  if (n == 3) {
+    final a = lens[0];
+    double b = lens[1];
+    double c = lens[2];
+    if (c + b <= a * 1.02) {
+      final sc = (a * 1.05) / math.max(1e-6, c + b);
+      b *= sc;
+      c *= sc;
+    }
+    final x = (c * c - b * b + a * a) / (2.0 * a);
+    final hSq = c * c - x * x;
+    final h = math.sqrt(hSq > 0.01 ? hSq : 0.01);
+    return [
+      const Point2D(0, 0),
+      Point2D(a, 0),
+      Point2D(x, h * windingSign),
+    ];
+  }
+
+  if (n == 4) {
+    final l0 = lens[0];
+    final l1 = lens[1];
+    final l2 = lens[2];
+    final l3 = lens[3];
+    if ((l0 - l2).abs() >= (l1 - l3).abs()) {
+      final side = (l1 + l3) / 2.0;
+      final dx = (l0 - l2) / 2.0;
+      final hSq = side * side - dx * dx;
+      final h = hSq > 0.01 ? math.sqrt(hSq) : math.max(0.25, side * 0.5);
+      return [
+        const Point2D(0, 0),
+        Point2D(l0, 0),
+        Point2D(l0 - dx, h * windingSign),
+        Point2D(dx, h * windingSign),
+      ];
+    } else {
+      final horiz = (l0 + l2) / 2.0;
+      final dy = (l3 - l1) / 2.0;
+      final wSq = horiz * horiz - dy * dy;
+      final w = wSq > 0.01 ? math.sqrt(wSq) : math.max(0.25, horiz * 0.5);
+      return [
+        const Point2D(0, 0),
+        Point2D(w, dy * windingSign),
+        Point2D(w, (dy + l1) * windingSign),
+        Point2D(0, l3 * windingSign),
+      ];
+    }
+  }
+
+  // General n >= 5: walk sketch edge directions (snapping edges within 18 deg to H/V axes)
+  // so L-shapes / U-shapes keep exact right angles while scaling proportionally to measured lengths.
+  if (sketchPts != null && sketchPts.length == n) {
+    final snapCos = math.cos(18.0 * math.pi / 180.0);
+    final dirs = <Point2D>[];
+    for (int i = 0; i < n; i++) {
+      final a = sketchPts[i];
+      final b = sketchPts[(i + 1) % n];
+      final dx = b.x - a.x;
+      final dy = b.y - a.y;
+      final mag = _hypot(dx, dy);
+      if (mag < 1e-6) {
+        final ang = (2.0 * math.pi * i) / n;
+        dirs.add(Point2D(math.cos(ang), math.sin(ang) * windingSign));
+      } else {
+        double ux = dx / mag;
+        double uy = dy / mag;
+        if (ux.abs() >= snapCos) {
+          ux = ux >= 0 ? 1.0 : -1.0;
+          uy = 0.0;
+        } else if (uy.abs() >= snapCos) {
+          ux = 0.0;
+          uy = uy >= 0 ? 1.0 : -1.0;
+        }
+        dirs.add(Point2D(ux, uy));
+      }
+    }
+
+    final adj = [...lens];
+    _distributeAxisError(adj, dirs, measured, true);
+    _distributeAxisError(adj, dirs, measured, false);
+    _distributeAxisError(adj, dirs, measured, true);
+    _distributeAxisError(adj, dirs, measured, false);
+
+    final verts = <Point2D>[const Point2D(0, 0)];
+    double x = 0;
+    double y = 0;
+    for (int i = 0; i < n - 1; i++) {
+      x += dirs[i].x * adj[i];
+      y += dirs[i].y * adj[i];
+      verts.add(Point2D(x, y));
+    }
+    return verts;
+  }
+
+  return _buildFallbackEstimatedPolygon(lens);
+}
+
 List<Point2D> _buildFallbackEstimatedPolygon(List<double> wallLengths) {
   final n = wallLengths.length;
   if (n < 3) return [];
@@ -1001,9 +1186,16 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
           .toList()
       : null;
 
+  final measuredFlags = evals.map((e) => e.effectiveLengthM != null).toList();
+
   if (n < 3 || measuredCount < 3) {
-    final fallbackVerts =
-        sketchPoints ?? _buildFallbackEstimatedPolygon(wallLengthsM);
+    final fallbackVerts = (n >= 3 && measuredCount > 0)
+        ? _buildProportionalEstimatedPolygon(
+            wallLengthsM,
+            sketchPoints,
+            measuredFlags,
+          )
+        : (sketchPoints ?? _buildFallbackEstimatedPolygon(wallLengthsM));
     return SolvedRoomPolygon(
       vertices: fallbackVerts,
       wallLengthsM: wallLengthsM,
@@ -1211,7 +1403,11 @@ SolvedRoomPolygon solveRoomPolygon(InternalRoom room) {
     vertices = coords.cast<Point2D>();
     solverMethod = PolygonSolverMethod.triangulation;
   } else {
-    vertices = sketchPoints ?? _buildFallbackEstimatedPolygon(wallLengthsM);
+    vertices = _buildProportionalEstimatedPolygon(
+      wallLengthsM,
+      sketchPoints,
+      measuredFlags,
+    );
     solverMethod = PolygonSolverMethod.estimated;
   }
 
@@ -1488,6 +1684,172 @@ class WallDimensionSpan {
     this.rightOpeningId,
     this.openingId,
   });
+}
+
+class ResolvedWallOpening {
+  final String id;
+  final OpeningKind kind;
+  final bool isPortafinestra;
+  final String label;
+  final double offsetM;
+  final double widthM;
+  final String heightM;
+  final String sillHeightM;
+  final OpeningHingeSide hingeSide;
+  final OpeningSwingSide swingSide;
+  final bool fromCadOpening;
+
+  const ResolvedWallOpening({
+    required this.id,
+    required this.kind,
+    this.isPortafinestra = false,
+    required this.label,
+    required this.offsetM,
+    required this.widthM,
+    this.heightM = '',
+    this.sillHeightM = '',
+    this.hingeSide = OpeningHingeSide.left,
+    this.swingSide = OpeningSwingSide.inward,
+    required this.fromCadOpening,
+  });
+}
+
+/// Resolves wall openings in exact metric scale from either CAD openings (`wall.openings`)
+/// or, as fallback, measured opening segments inside the wall chain (`wall.segments`).
+List<ResolvedWallOpening> resolveWallOpeningsForRender(
+  InternalWall wall,
+  double wallLengthM,
+) {
+  final safeWallLen = wallLengthM > 0.05 ? wallLengthM : 0.0;
+  if (safeWallLen <= 0.0) return const [];
+
+  if (wall.openings.isNotEmpty) {
+    final sorted = sortWallOpenings(wall.openings);
+    return sorted.map((op) {
+      final rawW = parseNumericMeasureM(op.widthM) ?? 0.8;
+      final w = math.min(safeWallLen, math.max(0.05, rawW));
+      final safeOffset = op.offsetM.isFinite ? op.offsetM : 0.0;
+      final start = safeOffset.clamp(0.0, math.max(0.0, safeWallLen - w)).toDouble();
+      return ResolvedWallOpening(
+        id: op.id,
+        kind: op.kind,
+        isPortafinestra: false,
+        label: op.label,
+        offsetM: start,
+        widthM: w,
+        heightM: op.heightM,
+        sillHeightM: op.sillHeightM,
+        hingeSide: op.hingeSide,
+        swingSide: op.swingSide,
+        fromCadOpening: true,
+      );
+    }).toList();
+  }
+
+  // Fallback: project measured WallSegmentKind.apertura items in true metric scale
+  final segs = wall.segments;
+  if (segs.isEmpty) return const [];
+
+  final hasMeasuredWallBefore = segs.any((s) {
+    if (s.kind != WallSegmentKind.muro) return false;
+    return parseNumericMeasureM(s.lengthM) != null;
+  });
+
+  final measuredOpenings = <WallSegment>[];
+  for (final s in segs) {
+    if (s.kind == WallSegmentKind.apertura) {
+      final m = parseNumericMeasureM(s.lengthM);
+      if (m != null && m > 0) {
+        measuredOpenings.add(s);
+      }
+    }
+  }
+  if (measuredOpenings.isEmpty) return const [];
+
+  final result = <ResolvedWallOpening>[];
+  if (!hasMeasuredWallBefore) {
+    // Only opening width(s) entered so far: keep exact width in meters and center cleanly on wall.
+    final totalOpenW = measuredOpenings.fold<double>(
+      0.0,
+      (sum, s) => sum + (parseNumericMeasureM(s.lengthM) ?? 0.8),
+    );
+    final gap = math.max(
+      0.0,
+      (safeWallLen - math.min(safeWallLen, totalOpenW)) /
+          (measuredOpenings.length + 1),
+    );
+    double cursor = gap;
+    for (final s in measuredOpenings) {
+      final rawW = parseNumericMeasureM(s.lengthM) ?? 0.8;
+      final w = math.min(safeWallLen, math.max(0.05, rawW));
+      final start = cursor.clamp(0.0, math.max(0.0, safeWallLen - w)).toDouble();
+      final isDoor = s.openingType == OpeningType.porta;
+      final isPf = s.openingType == OpeningType.portafinestra;
+      result.add(ResolvedWallOpening(
+        id: s.id,
+        kind: isDoor ? OpeningKind.porta : OpeningKind.finestra,
+        isPortafinestra: isPf,
+        label: s.label.trim().isNotEmpty
+            ? s.label.trim()
+            : (isDoor ? 'P' : (isPf ? 'PF' : 'F')),
+        offsetM: start,
+        widthM: w,
+        heightM: s.openingHeightM,
+        sillHeightM: isDoor ? '0.00' : s.sillHeightM,
+        fromCadOpening: false,
+      ));
+      cursor = start + w + gap;
+    }
+    return result;
+  }
+
+  // Check whether any measured wall segment appears before the first measured opening.
+  bool hasMeasuredWallBeforeFirstOpening = false;
+  double trailingMeasuredSum = 0.0;
+  bool seenMeasuredOpening = false;
+  for (final s in segs) {
+    final m = parseNumericMeasureM(s.lengthM);
+    if (m == null || m <= 0) continue;
+    if (s.kind == WallSegmentKind.apertura) {
+      seenMeasuredOpening = true;
+      trailingMeasuredSum += m;
+    } else if (!seenMeasuredOpening) {
+      hasMeasuredWallBeforeFirstOpening = true;
+    } else {
+      trailingMeasuredSum += m;
+    }
+  }
+
+  double cursor = (!hasMeasuredWallBeforeFirstOpening &&
+          trailingMeasuredSum > 0 &&
+          trailingMeasuredSum < safeWallLen)
+      ? (safeWallLen - trailingMeasuredSum)
+      : 0.0;
+  for (final s in segs) {
+    final m = parseNumericMeasureM(s.lengthM);
+    if (m == null || m <= 0) continue;
+    if (s.kind == WallSegmentKind.apertura) {
+      final w = math.min(safeWallLen, math.max(0.05, m));
+      final start = cursor.clamp(0.0, math.max(0.0, safeWallLen - w)).toDouble();
+      final isDoor = s.openingType == OpeningType.porta;
+      final isPf = s.openingType == OpeningType.portafinestra;
+      result.add(ResolvedWallOpening(
+        id: s.id,
+        kind: isDoor ? OpeningKind.porta : OpeningKind.finestra,
+        isPortafinestra: isPf,
+        label: s.label.trim().isNotEmpty
+            ? s.label.trim()
+            : (isDoor ? 'P' : (isPf ? 'PF' : 'F')),
+        offsetM: start,
+        widthM: w,
+        heightM: s.openingHeightM,
+        sillHeightM: isDoor ? '0.00' : s.sillHeightM,
+        fromCadOpening: false,
+      ));
+    }
+    cursor += m;
+  }
+  return result;
 }
 
 List<WallOpening> sortWallOpenings(List<WallOpening> openings) {
@@ -1897,15 +2259,32 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
     ),
   );
 
+  final thicknesses = room.walls
+      .map((w) =>
+          parseNumericMeasureM(w.thicknessM) ??
+          double.parse(defaultWallThicknessM))
+      .toList();
+  final wallFrames = computeOutwardEdgeFrames(verts, thicknesses);
+
   double minX = double.infinity;
   double maxX = double.negativeInfinity;
   double minY = double.infinity;
   double maxY = double.negativeInfinity;
-  for (final p in verts) {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+  for (final f in wallFrames) {
+    for (final p in [f.innerA, f.innerB, f.outerA, f.outerB]) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  if (!minX.isFinite) {
+    for (final p in verts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
   }
   final spanX = math.max(0.5, maxX - minX);
   final spanY = math.max(0.5, maxY - minY);
@@ -1920,9 +2299,9 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
   final offsetY =
       padTop + (height - padTop - padBottom - spanY * scale) / 2 - minY * scale;
 
-  final canvasVerts = verts
-      .map((p) => Offset(p.x * scale + offsetX, p.y * scale + offsetY))
-      .toList();
+  Offset toPx(Point2D p) => Offset(p.x * scale + offsetX, p.y * scale + offsetY);
+
+  final canvasVerts = verts.map(toPx).toList();
 
   final polyPath = Path()..moveTo(canvasVerts.first.dx, canvasVerts.first.dy);
   for (final p in canvasVerts.skip(1)) {
@@ -2011,14 +2390,120 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
     final ev = evaluateWallChain(wall);
     final hasWarn = ev.status == WallClosureStatus.outOfTolerance;
 
-    canvas.drawLine(
-      p1,
-      p2,
-      Paint()
+    if (idx < wallFrames.length) {
+      final f = wallFrames[idx];
+      final quad = Path()
+        ..moveTo(toPx(f.innerA).dx, toPx(f.innerA).dy)
+        ..lineTo(toPx(f.innerB).dx, toPx(f.innerB).dy)
+        ..lineTo(toPx(f.outerB).dx, toPx(f.outerB).dy)
+        ..lineTo(toPx(f.outerA).dx, toPx(f.outerA).dy)
+        ..close();
+      canvas.drawPath(
+        quad,
+        Paint()
+          ..color = hasWarn
+              ? const Color(0xFFFED7AA)
+              : const Color(0xFFCBD5E1),
+      );
+      final wStroke = Paint()
         ..color = hasWarn ? const Color(0xFFEA580C) : const Color(0xFF1C1917)
-        ..strokeWidth = 5
-        ..strokeCap = StrokeCap.round,
-    );
+        ..strokeWidth = 2.4;
+      canvas.drawLine(toPx(f.innerA), toPx(f.innerB), wStroke);
+      canvas.drawLine(toPx(f.outerA), toPx(f.outerB), wStroke);
+
+      // Draw proportional doors & windows inside wall frame
+      final resolvedOps = resolveWallOpeningsForRender(wall, f.lengthM);
+      for (final op in resolvedOps) {
+        final iA = Point2D(
+            f.innerA.x + f.ux * op.offsetM, f.innerA.y + f.uy * op.offsetM);
+        final iB = Point2D(f.innerA.x + f.ux * (op.offsetM + op.widthM),
+            f.innerA.y + f.uy * (op.offsetM + op.widthM));
+        final oA = Point2D(
+            iA.x + f.outX * f.thicknessM, iA.y + f.outY * f.thicknessM);
+        final oB = Point2D(
+            iB.x + f.outX * f.thicknessM, iB.y + f.outY * f.thicknessM);
+
+        final clearQuad = Path()
+          ..moveTo(toPx(iA).dx, toPx(iA).dy)
+          ..lineTo(toPx(iB).dx, toPx(iB).dy)
+          ..lineTo(toPx(oB).dx, toPx(oB).dy)
+          ..lineTo(toPx(oA).dx, toPx(oA).dy)
+          ..close();
+        canvas.drawPath(clearQuad, Paint()..color = Colors.white);
+
+        final opColor = op.kind == OpeningKind.porta
+            ? const Color(0xFFD97706)
+            : const Color(0xFF0284C7);
+        final opStroke = Paint()
+          ..color = opColor
+          ..strokeWidth = 2.0;
+        canvas.drawLine(toPx(iA), toPx(oA), opStroke);
+        canvas.drawLine(toPx(iB), toPx(oB), opStroke);
+
+        if (op.kind == OpeningKind.finestra || op.isPortafinestra) {
+          canvas.drawLine(toPx(iA), toPx(iB), opStroke);
+          canvas.drawLine(toPx(oA), toPx(oB), opStroke);
+          final g1A = Point2D(iA.x + f.outX * f.thicknessM * 0.42,
+              iA.y + f.outY * f.thicknessM * 0.42);
+          final g1B = Point2D(iB.x + f.outX * f.thicknessM * 0.42,
+              iB.y + f.outY * f.thicknessM * 0.42);
+          final g2A = Point2D(iA.x + f.outX * f.thicknessM * 0.58,
+              iA.y + f.outY * f.thicknessM * 0.58);
+          final g2B = Point2D(iB.x + f.outX * f.thicknessM * 0.58,
+              iB.y + f.outY * f.thicknessM * 0.58);
+          canvas.drawLine(toPx(g1A), toPx(g1B), opStroke);
+          canvas.drawLine(toPx(g2A), toPx(g2B), opStroke);
+        }
+        if (op.kind == OpeningKind.porta || op.isPortafinestra) {
+          final swingVec = op.swingSide == OpeningSwingSide.inward
+              ? Point2D(f.inX, f.inY)
+              : Point2D(f.outX, f.outY);
+          final hinge = op.hingeSide == OpeningHingeSide.left
+              ? (op.swingSide == OpeningSwingSide.inward ? iA : oA)
+              : (op.swingSide == OpeningSwingSide.inward ? iB : oB);
+          final latch = op.hingeSide == OpeningHingeSide.left
+              ? (op.swingSide == OpeningSwingSide.inward ? iB : oB)
+              : (op.swingSide == OpeningSwingSide.inward ? iA : oA);
+          final tip = Point2D(
+              hinge.x + swingVec.x * op.widthM, hinge.y + swingVec.y * op.widthM);
+          final hPx = toPx(hinge);
+          final lPx = toPx(latch);
+          final tPx = toPx(tip);
+          canvas.drawLine(hPx, tPx, opStroke);
+          final rPx = op.widthM * scale;
+          if (rPx.isFinite && rPx >= 2.0) {
+            final a1 = math.atan2(lPx.dy - hPx.dy, lPx.dx - hPx.dx);
+            final a2 = math.atan2(tPx.dy - hPx.dy, tPx.dx - hPx.dx);
+            double sweep = a2 - a1;
+            while (sweep > math.pi) {
+              sweep -= 2 * math.pi;
+            }
+            while (sweep < -math.pi) {
+              sweep += 2 * math.pi;
+            }
+            canvas.drawArc(
+              Rect.fromCircle(center: hPx, radius: rPx),
+              a1,
+              sweep,
+              false,
+              Paint()
+                ..color = opColor.withAlpha(170)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 1.5,
+            );
+          }
+        }
+      }
+    } else {
+      canvas.drawLine(
+        p1,
+        p2,
+        Paint()
+          ..color = hasWarn ? const Color(0xFFEA580C) : const Color(0xFF1C1917)
+          ..strokeWidth = 5
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
     final mx = (p1.dx + p2.dx) / 2;
     final my = (p1.dy + p2.dy) / 2;
@@ -2027,8 +2512,11 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
     final outMag = math.max(1.0, _hypot(outX, outY));
     outX /= outMag;
     outY /= outMag;
-    final lx = mx + outX * 34;
-    final ly = my + outY * 34;
+    final extraOut = idx < wallFrames.length
+        ? wallFrames[idx].thicknessM * scale + 28.0
+        : 34.0;
+    final lx = mx + outX * extraOut;
+    final ly = my + outY * extraOut;
 
     final valLabel = ev.effectiveLengthM != null
         ? '${wall.code}: ${ev.effectiveLengthM!.toStringAsFixed(3)} m'

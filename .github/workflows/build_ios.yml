@@ -1,0 +1,446 @@
+name: Build & Distribute iOS App (Firebase)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      distribute_to_firebase:
+        description: "Pubblica su Firebase App Distribution (richiede IPA firmata)"
+        required: false
+        type: boolean
+        default: true
+      tester_groups:
+        description: "Gruppi tester Firebase (es. testers, separati da virgola)"
+        required: false
+        type: string
+        default: ""
+      testers:
+        description: "Email tester Firebase (separate da virgola, opzionale)"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Note di rilascio per Firebase App Distribution"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-distribute-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Verify iOS Bundle ID & Info.plist permissions
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+
+          expected_bundle_id = "com.filmecapp.app.rilievodisto.ios"
+          pbxproj = Path("ios/Runner.xcodeproj/project.pbxproj")
+          text = pbxproj.read_text(encoding="utf-8")
+          if expected_bundle_id not in text:
+              raise SystemExit(f"Expected Bundle ID '{expected_bundle_id}' not found in {pbxproj}")
+
+          info_plist = Path("ios/Runner/Info.plist")
+          with info_plist.open("rb") as fh:
+              plist = plistlib.load(fh)
+          for key in (
+              "NSCameraUsageDescription",
+              "NSPhotoLibraryUsageDescription",
+              "NSLocationWhenInUseUsageDescription",
+          ):
+              if not plist.get(key):
+                  raise SystemExit(f"Missing required iOS privacy key '{key}' in {info_plist}")
+          print(f"iOS config verified for {expected_bundle_id}")
+          PY
+
+      - name: Install dependencies, analyze & test
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+      - name: Generate iOS build config & install CocoaPods
+        run: |
+          flutter build ios --config-only --release --no-codesign
+          cd ios
+          pod install --repo-update
+
+      - name: Configure iOS signing & ExportOptions.plist
+        id: ios_signing
+        env:
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || vars.IOS_EXPORT_METHOD }}
+        run: |
+          if [ -z "$IOS_CERTIFICATE_BASE64" ] || [ -z "$IOS_PROVISION_PROFILE_BASE64" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secret IOS_CERTIFICATE_BASE64 o IOS_PROVISION_PROFILE_BASE64 mancanti: verrà compilata un'app iOS non firmata (.ipa senza firma) negli Artifacts, saltando Firebase App Distribution."
+            exit 0
+          fi
+
+          if [ -z "$IOS_CERTIFICATE_PASSWORD" ]; then
+            echo "::warning::IOS_CERTIFICATE_PASSWORD è vuoto: tentativo di importazione certificato .p12 senza password."
+          fi
+
+          CERT_FILE="${RUNNER_TEMP}/dist_cert.p12"
+          PROFILE_FILE="${RUNNER_TEMP}/profile.mobileprovision"
+          PROFILE_PLIST="${RUNNER_TEMP}/profile.plist"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+
+          python3 - <<'PY'
+          import base64, os, re
+          from pathlib import Path
+
+          cert_b64 = re.sub(r"\s+", "", os.environ["IOS_CERTIFICATE_BASE64"])
+          prof_b64 = re.sub(r"\s+", "", os.environ["IOS_PROVISION_PROFILE_BASE64"])
+          Path(os.environ["RUNNER_TEMP"], "dist_cert.p12").write_bytes(base64.b64decode(cert_b64))
+          Path(os.environ["RUNNER_TEMP"], "profile.mobileprovision").write_bytes(base64.b64decode(prof_b64))
+          PY
+
+          security cms -D -i "$PROFILE_FILE" > "$PROFILE_PLIST"
+
+          KEYCHAIN_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_FILE" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
+
+          IDENTITIES_RAW="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
+          echo "$IDENTITIES_RAW"
+          export IDENTITIES_RAW
+
+          python3 - <<'PY'
+          import os, plistlib, re, shutil, sys
+          from pathlib import Path
+
+          expected_bundle_id = "com.filmecapp.app.rilievodisto.ios"
+          profile_plist_path = Path(os.environ["RUNNER_TEMP"]) / "profile.plist"
+          profile_file_path = Path(os.environ["RUNNER_TEMP"]) / "profile.mobileprovision"
+
+          with profile_plist_path.open("rb") as fh:
+              prof = plistlib.load(fh)
+
+          uuid = prof.get("UUID", "").strip()
+          profile_name = prof.get("Name", "").strip()
+          team_ids = prof.get("TeamIdentifier") or []
+          entitlements = prof.get("Entitlements") or {}
+          app_id_full = entitlements.get("application-identifier", "")
+          get_task_allow = bool(entitlements.get("get-task-allow", False))
+          provisions_all = bool(prof.get("ProvisionsAllDevices", False))
+          provisioned_devices = prof.get("ProvisionedDevices") or []
+
+          if not uuid or not profile_name:
+              print("::error::Impossibile estrarre UUID o Name dal file .mobileprovision.", file=sys.stderr)
+              sys.exit(1)
+
+          team_id = (os.environ.get("APPLE_TEAM_ID") or (team_ids[0] if team_ids else "")).strip()
+          if not team_id:
+              print("::error::Team ID non trovato nel provisioning profile e APPLE_TEAM_ID non impostato.", file=sys.stderr)
+              sys.exit(1)
+
+          bundle_suffix = app_id_full.split(".", 1)[1] if "." in app_id_full else app_id_full
+          if bundle_suffix not in (expected_bundle_id, "*"):
+              print(
+                  f"::error::Il provisioning profile è per '{app_id_full}' ma il Bundle ID configurato è '{expected_bundle_id}'.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          override_method = (os.environ.get("IOS_EXPORT_METHOD") or "").strip()
+          if override_method:
+              if override_method not in ("ad-hoc", "development", "enterprise", "app-store"):
+                  print(f"::error::IOS_EXPORT_METHOD non valido: '{override_method}'.", file=sys.stderr)
+                  sys.exit(1)
+              export_method = override_method
+          elif provisions_all:
+              export_method = "enterprise"
+          elif get_task_allow:
+              export_method = "development"
+          elif provisioned_devices:
+              export_method = "ad-hoc"
+          else:
+              export_method = "app-store"
+
+          identities = re.findall(r'"([^"]+)"', os.environ.get("IDENTITIES_RAW", ""))
+          if not identities:
+              print("::error::Nessuna identità di firma valida trovata nel certificato .p12 importato.", file=sys.stderr)
+              sys.exit(1)
+
+          preferred_prefixes = (
+              ("Apple Development", "iPhone Developer")
+              if export_method == "development"
+              else ("Apple Distribution", "iPhone Distribution")
+          )
+          signing_identity = next(
+              (ident for ident in identities if ident.startswith(preferred_prefixes)),
+              identities[0],
+          )
+
+          for target_dir in (
+              Path.home() / "Library/MobileDevice/Provisioning Profiles",
+              Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
+          ):
+              target_dir.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(profile_file_path, target_dir / f"{uuid}.mobileprovision")
+
+          pbxproj_path = Path("ios/Runner.xcodeproj/project.pbxproj")
+          pbx = pbxproj_path.read_text(encoding="utf-8")
+
+          def update_runner_block(match: re.Match[str]) -> str:
+              block = match.group(0)
+              replacements = {
+                  "CODE_SIGN_STYLE": "Manual",
+                  "DEVELOPMENT_TEAM": team_id,
+                  "PROVISIONING_PROFILE_SPECIFIER": f'"{profile_name}"',
+                  "CODE_SIGN_IDENTITY": f'"{signing_identity}"',
+                  '"CODE_SIGN_IDENTITY[sdk=iphoneos*]"': f'"{signing_identity}"',
+              }
+              for key, val in replacements.items():
+                  escaped_key = re.escape(key)
+                  pattern = re.compile(rf'^(\s*){escaped_key}\s*=\s*[^;]+;', re.MULTILINE)
+                  if pattern.search(block):
+                      block = pattern.sub(rf'\g<1>{key} = {val};', block)
+                  else:
+                      block = re.sub(
+                          r'(PRODUCT_BUNDLE_IDENTIFIER\s*=\s*[^;]+;\n)',
+                          rf'\1\t\t\t\t{key} = {val};\n',
+                          block,
+                          count=1,
+                      )
+              return block
+
+          runner_cfg_pattern = re.compile(
+              r'buildSettings\s*=\s*\{[^}]*PRODUCT_BUNDLE_IDENTIFIER\s*=\s*com\.filmecapp\.app\.rilievodisto\.ios;[^}]*\};',
+              re.DOTALL,
+          )
+          new_pbx, count = runner_cfg_pattern.subn(update_runner_block, pbx)
+          if count != 3:
+              print(f"::warning::Aggiornate {count} configurazioni Runner su 3 attese in project.pbxproj.")
+          pbxproj_path.write_text(new_pbx, encoding="utf-8")
+
+          export_options = {
+              "method": export_method,
+              "teamID": team_id,
+              "signingStyle": "manual",
+              "signingCertificate": signing_identity,
+              "provisioningProfiles": {
+                  expected_bundle_id: profile_name,
+              },
+              "compileBitcode": False,
+              "stripSwiftSymbols": True,
+              "thinning": "<none>",
+          }
+          with Path("ios/ExportOptions.plist").open("wb") as fh:
+              plistlib.dump(export_options, fh)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("signed=true\n")
+              fh.write(f"export_method={export_method}\n")
+
+          print(
+              f"iOS signing configurato: method={export_method}, team={team_id}, "
+              f"profile='{profile_name}', identity='{signing_identity}'"
+          )
+          PY
+
+      - name: Build Signed Release IPA
+        id: build_signed
+        if: steps.ios_signing.outputs.signed == 'true'
+        run: |
+          TS="$(date +%s)"
+          echo "Building signed iOS IPA version 1.0.${TS}+${TS}"
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --build-name="1.0.${TS}" \
+            --build-number="${TS}"
+
+          IPA_PATH="$(find build/ios/ipa -maxdepth 1 -name '*.ipa' | head -n 1)"
+          if [ -z "$IPA_PATH" ] || [ ! -f "$IPA_PATH" ]; then
+            echo "::error::Nessun file .ipa generato in build/ios/ipa/"
+            exit 1
+          fi
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "Generated IPA: $IPA_PATH"
+
+      - name: Build Unsigned Release iOS App (fallback)
+        id: build_unsigned
+        if: steps.ios_signing.outputs.signed != 'true'
+        run: |
+          TS="$(date +%s)"
+          echo "Building unsigned iOS app version 1.0.${TS}+${TS}"
+          flutter build ios --release --no-codesign \
+            --build-name="1.0.${TS}" \
+            --build-number="${TS}"
+
+          mkdir -p build/ios/ipa Payload
+          rm -rf Payload/Runner.app
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          zip -qry build/ios/ipa/rilievo_disto-unsigned.ipa Payload
+          rm -rf Payload
+          echo "ipa_path=build/ios/ipa/rilievo_disto-unsigned.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Signed IPA Artifact
+        if: steps.ios_signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rilievo-disto-ipa
+          path: ${{ steps.build_signed.outputs.ipa_path }}
+
+      - name: Upload Unsigned IPA Artifact
+        if: steps.ios_signing.outputs.signed != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rilievo-disto-ios-unsigned
+          path: ${{ steps.build_unsigned.outputs.ipa_path }}
+
+      - name: Cleanup temporary signing keychain
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "${RUNNER_TEMP}/dist_cert.p12" "${RUNNER_TEMP}/profile.mobileprovision" "${RUNNER_TEMP}/profile.plist" ios/ExportOptions.plist || true
+
+      - name: Prepare Firebase App Distribution metadata
+        id: firebase_meta
+        if: steps.ios_signing.outputs.signed == 'true'
+        env:
+          FIREBASE_IOS_APP_ID: ${{ secrets.FIREBASE_IOS_APP_ID || vars.FIREBASE_IOS_APP_ID || '1:925142833898:ios:9846dcbbf406b2a3689593' }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SECRET_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS || secrets.FIREBASE_TESTERS_GROUP || vars.FIREBASE_TESTER_GROUPS || vars.FIREBASE_TESTERS_GROUP }}
+          SECRET_TESTERS: ${{ secrets.FIREBASE_TESTERS || vars.FIREBASE_TESTERS }}
+          INPUT_DISTRIBUTE: ${{ inputs.distribute_to_firebase }}
+          INPUT_GROUPS: ${{ inputs.tester_groups }}
+          INPUT_TESTERS: ${{ inputs.testers }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DISTRIBUTE}" = "false" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Distribuzione su Firebase disattivata dall'input manuale."
+            exit 0
+          fi
+
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secret FIREBASE_SERVICE_ACCOUNT mancante. Aggiungilo in Settings -> Secrets and variables -> Actions per pubblicare l'IPA su Firebase App Distribution (progetto rilievo-disto-app)."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          app_id = os.environ["FIREBASE_IOS_APP_ID"].strip()
+          if not re.match(r"^\d+:(\d+):ios:[a-fA-F0-9]+$", app_id):
+              print(
+                  f"::error::FIREBASE_IOS_APP_ID non valido per iOS ('{app_id}'). Deve avere formato 1:<project_number>:ios:<id>.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          try:
+              sa = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
+          except Exception as exc:
+              print(f"::error::FIREBASE_SERVICE_ACCOUNT non è un JSON valido: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          for field in ("type", "project_id", "private_key", "client_email"):
+              if not sa.get(field):
+                  print(f"::error::FIREBASE_SERVICE_ACCOUNT incompleto: campo '{field}' mancante.", file=sys.stderr)
+                  sys.exit(1)
+
+          if sa.get("project_id") != "rilievo-disto-app":
+              print(f"::warning::Il service account appartiene al progetto '{sa.get('project_id')}' invece di 'rilievo-disto-app'.")
+          else:
+              print(f"Firebase iOS pre-flight OK: appId={app_id}, project=rilievo-disto-app.")
+
+          def clean_csv(raw: str) -> str:
+              items = [part.strip() for part in raw.replace("\r", "\n").replace("\n", ",").split(",") if part.strip()]
+              return ",".join(items)
+
+          raw_groups = os.environ.get("INPUT_GROUPS") or os.environ.get("SECRET_GROUPS") or ""
+          raw_testers = os.environ.get("INPUT_TESTERS") or os.environ.get("SECRET_TESTERS") or ""
+          groups = clean_csv(raw_groups)
+          testers = clean_csv(raw_testers)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("ready=true\n")
+              fh.write(f"app_id={app_id}\n")
+              fh.write(f"groups={groups}\n")
+              fh.write(f"testers={testers}\n")
+
+          print(f"Firebase App Distribution groups: '{groups or '(nessuno)'}'")
+          print(f"Firebase App Distribution testers count: {len(testers.split(',')) if testers else 0}")
+          PY
+
+          NOTES="${INPUT_NOTES:-}"
+          if [ -z "$NOTES" ]; then
+            SHORT_SHA="${GITHUB_SHA::7}"
+            FIRST_LINE="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
+            NOTES="Rilievo Disto iOS build #${GITHUB_RUN_NUMBER} (${SHORT_SHA}) - ${FIRST_LINE:-Release da GitHub Actions}"
+          fi
+          {
+            echo "release_notes<<EOF_NOTES"
+            printf '%s\n' "$NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload IPA to Firebase App Distribution
+        if: steps.ios_signing.outputs.signed == 'true' && steps.firebase_meta.outputs.ready == 'true'
+        env:
+          FIREBASE_IOS_APP_ID: ${{ steps.firebase_meta.outputs.app_id }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          IPA_PATH: ${{ steps.build_signed.outputs.ipa_path }}
+          GROUPS: ${{ steps.firebase_meta.outputs.groups }}
+          TESTERS: ${{ steps.firebase_meta.outputs.testers }}
+          RELEASE_NOTES: ${{ steps.firebase_meta.outputs.release_notes }}
+        run: |
+          SA_FILE="${RUNNER_TEMP}/firebase-sa.json"
+          trap 'rm -f "$SA_FILE"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+
+          ARGS=(
+            "$IPA_PATH"
+            "--app" "$FIREBASE_IOS_APP_ID"
+            "--release-notes" "$RELEASE_NOTES"
+          )
+          if [ -n "$GROUPS" ]; then
+            ARGS+=("--groups" "$GROUPS")
+          fi
+          if [ -n "$TESTERS" ]; then
+            ARGS+=("--testers" "$TESTERS")
+          fi
+
+          if ! npx -y firebase-tools@latest appdistribution:distribute "${ARGS[@]}"; then
+            if [ -n "$GROUPS" ] || [ -n "$TESTERS" ]; then
+              echo "::error::Distribuzione iOS fallita. Verifica in Firebase Console -> App Distribution -> Tester e gruppi l'alias gruppo '$GROUPS', le email tester o che i dispositivi iOS dei tester (UDID) siano inclusi nel provisioning profile Ad-Hoc."
+            fi
+            exit 1
+          fi

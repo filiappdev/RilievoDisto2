@@ -14,6 +14,7 @@ import 'widgets/puntuale_capture_pane.dart';
 import 'widgets/results_export_pane.dart';
 import 'widgets/survey_header.dart';
 import 'widgets/survey_mode_modal.dart';
+import 'widgets/user_manual_modal.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -47,6 +48,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
   List<SurveyProject> _projects = [];
   List<SurveyPoint> _points = [];
   String _activeProjectId = '';
+  int? _editingPointId;
   _NavDestination _tab = _NavDestination.capture;
 
   @override
@@ -83,6 +85,15 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
     _storage.saveProjects(_projects);
   }
 
+  void _updatePoint(SurveyPoint updatedPt) {
+    setState(() {
+      _points = _points
+          .map((pt) => pt.id == updatedPt.id ? updatedPt : pt)
+          .toList();
+    });
+    _storage.savePoints(_points);
+  }
+
   Future<void> _maybePromptInitialMode(BuildContext scaffoldCtx) async {
     if (_checkedInitialModePrompt || !_loaded) return;
     _checkedInitialModePrompt = true;
@@ -112,7 +123,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
     }
   }
 
-  Future<void> _capturePlan(
+  Future<String?> _capturePlan(
     BuildContext scaffoldCtx,
     SurveyProject project,
     int planNumber, {
@@ -124,7 +135,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
           content: Text('Cantiere chiuso. Riaprilo per modificare le planimetrie.'),
         ),
       );
-      return;
+      return null;
     }
 
     final src = sourceOverride ??
@@ -132,9 +143,10 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
             ? ImageSource.gallery
             : ImageSource.camera);
     final picked = await _picker.pickImage(source: src, imageQuality: 88);
-    if (picked == null || !mounted) return;
+    if (picked == null || !mounted) return null;
 
     _updateProject(project.withPlanPath(planNumber, picked.path));
+    return picked.path;
   }
 
   void _removePlan(SurveyProject project, int planNumber) {
@@ -149,6 +161,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
 
   void _finishProject(BuildContext scaffoldCtx, SurveyProject project) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    setState(() => _editingPointId = null);
     _updateProject(
       project.copyWith(
         status: ProjectStatus.closed,
@@ -158,7 +171,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
     ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
       const SnackBar(
         content: Text(
-          'Cantiere chiuso e archiviato. Ora puoi avviare un nuovo rilievo.',
+          'Cantiere chiuso e archiviato. Puoi riaprirlo in qualsiasi momento con "Riapri".',
         ),
       ),
     );
@@ -205,26 +218,35 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
     setState(() {
       _projects = [newProj, ..._projects];
       _activeProjectId = newProj.id;
+      _editingPointId = null;
       _tab = _NavDestination.capture;
     });
     _storage.saveProjects(_projects);
     _storage.saveActiveProjectId(newProj.id);
   }
 
-  void _selectProject(String id, {bool unlockIfClosed = false}) {
+  void _selectProject(
+    String id, {
+    bool unlockIfClosed = false,
+    BuildContext? scaffoldCtx,
+  }) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    bool didUnlock = false;
     setState(() {
       if (unlockIfClosed) {
-        _projects = _projects
-            .map((p) => p.id == id && p.status == ProjectStatus.closed
-                ? p.copyWith(
-                    status: ProjectStatus.active,
-                    updatedAtMillis: now,
-                  )
-                : p)
-            .toList();
+        _projects = _projects.map((p) {
+          if (p.id == id && p.status == ProjectStatus.closed) {
+            didUnlock = true;
+            return p.copyWith(
+              status: ProjectStatus.active,
+              updatedAtMillis: now,
+            );
+          }
+          return p;
+        }).toList();
       }
       _activeProjectId = id;
+      _editingPointId = null;
       if (_tab == _NavDestination.settings) {
         _tab = _NavDestination.capture;
       } else if (_tab == _NavDestination.planimetry &&
@@ -236,6 +258,13 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
       _storage.saveProjects(_projects);
     }
     _storage.saveActiveProjectId(id);
+    if (didUnlock && scaffoldCtx != null && scaffoldCtx.mounted) {
+      ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
+        const SnackBar(
+          content: Text('Cantiere riaperto in modalità modifica.'),
+        ),
+      );
+    }
   }
 
   void _deleteProject(String id) {
@@ -260,6 +289,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
         _projects = [fallback];
         _points = remainingPoints;
         _activeProjectId = fallback.id;
+        _editingPointId = null;
         _tab = _NavDestination.capture;
         _checkedInitialModePrompt = false;
       });
@@ -267,6 +297,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
       setState(() {
         _projects = remainingProjects;
         _points = remainingPoints;
+        _editingPointId = null;
         if (_activeProjectId == id) {
           _activeProjectId = remainingProjects.first.id;
         }
@@ -303,7 +334,11 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
           }
         }
       },
-      onSelectProject: _selectProject,
+      onSelectProject: (id, {unlockIfClosed = false}) => _selectProject(
+        id,
+        unlockIfClosed: unlockIfClosed,
+        scaffoldCtx: scaffoldCtx,
+      ),
       onCreateNewProject: () => _createNewProject(scaffoldCtx),
       onDeleteProject: _deleteProject,
     );
@@ -380,6 +415,10 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                     },
                     onOpenProjectsManager: () =>
                         _openProjectsManager(scaffoldCtx),
+                    onOpenManual: () => showUserManualModal(
+                      scaffoldCtx,
+                      initialMode: project.surveyMode,
+                    ),
                     onOpenSettings: () => setState(
                       () => _tab = _NavDestination.settings,
                     ),
@@ -442,43 +481,55 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                       distoModel: project.distoModel,
                                       isDarkTheme: _isDarkTheme,
                                       isClosed: isClosed,
-                                        onChangeInternalData: (nextInternal) {
-                                          _updateProject(
-                                            project.copyWith(
-                                              internalData: nextInternal,
-                                              updatedAtMillis: DateTime.now()
-                                                  .millisecondsSinceEpoch,
-                                            ),
-                                          );
-                                        },
-                                        onDistoModelChanged: (model) {
-                                          _updateProject(
-                                            project.copyWith(
-                                              distoModel: model,
-                                              updatedAtMillis: DateTime.now()
-                                                  .millisecondsSinceEpoch,
-                                            ),
-                                          );
-                                        },
-                                      )
+                                      onUnlockProject: () =>
+                                          _unlockProject(scaffoldCtx, project),
+                                      onChangeInternalData: (nextInternal) {
+                                        _updateProject(
+                                          project.copyWith(
+                                            internalData: nextInternal,
+                                            updatedAtMillis: DateTime.now()
+                                                .millisecondsSinceEpoch,
+                                          ),
+                                        );
+                                      },
+                                      onDistoModelChanged: (model) {
+                                        _updateProject(
+                                          project.copyWith(
+                                            distoModel: model,
+                                            updatedAtMillis: DateTime.now()
+                                                .millisecondsSinceEpoch,
+                                          ),
+                                        );
+                                      },
+                                    )
                                   : PuntualeCapturePane(
                                       activeProject: project,
                                       projectPoints: projectPoints,
                                       photoSource: _photoSource,
+                                      editingPointId: _editingPointId,
+                                      onEditingPointIdChanged: (id) {
+                                        setState(() => _editingPointId = id);
+                                      },
                                       onAddPoint: (pt) {
                                         setState(
                                           () => _points = [pt, ..._points],
                                         );
                                         _storage.savePoints(_points);
                                       },
+                                      onUpdatePoint: _updatePoint,
                                       onDeletePoint: (ptId) {
                                         setState(() {
                                           _points = _points
                                               .where((e) => e.id != ptId)
                                               .toList();
+                                          if (_editingPointId == ptId) {
+                                            _editingPointId = null;
+                                          }
                                         });
                                         _storage.savePoints(_points);
                                       },
+                                      onUnlockProject: () =>
+                                          _unlockProject(scaffoldCtx, project),
                                       onDistoModelChanged: (model) {
                                         _updateProject(
                                           project.copyWith(
@@ -507,6 +558,33 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                 internalData: internalData,
                                 isDarkTheme: _isDarkTheme,
                                 isClosed: isClosed,
+                                onUnlockProject: () =>
+                                    _unlockProject(scaffoldCtx, project),
+                                onEditRoom: (roomId) {
+                                  final targetRoom = internalData.rooms
+                                      .cast<InternalRoom?>()
+                                      .firstWhere(
+                                        (r) => r?.id == roomId,
+                                        orElse: () => null,
+                                      );
+                                  final nextInternal = internalData.copyWith(
+                                    activeFloorId: targetRoom?.floorId ??
+                                        internalData.activeFloorId,
+                                    activeRoomId: roomId,
+                                    activeWallId: targetRoom != null &&
+                                            targetRoom.walls.isNotEmpty
+                                        ? targetRoom.walls.first.id
+                                        : internalData.activeWallId,
+                                  );
+                                  _updateProject(
+                                    project.copyWith(
+                                      internalData: nextInternal,
+                                      updatedAtMillis:
+                                          DateTime.now().millisecondsSinceEpoch,
+                                    ),
+                                  );
+                                  setState(() => _tab = _NavDestination.capture);
+                                },
                                 onChangeInternalData: (nextInternal) {
                                   _updateProject(
                                     project.copyWith(
@@ -535,22 +613,81 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                               ResultsExportPane(
                                 activeProject: project,
                                 projectPoints: projectPoints,
-                                onUpdatePoint: (updatedPt) {
+                                photoSource: _photoSource,
+                                onUnlockProject: () =>
+                                    _unlockProject(scaffoldCtx, project),
+                                onCapturePlan: (planNumber, {sourceOverride}) =>
+                                    _capturePlan(
+                                  scaffoldCtx,
+                                  project,
+                                  planNumber,
+                                  sourceOverride: sourceOverride,
+                                ),
+                                onEditPointInCapture: (ptId) {
                                   setState(() {
-                                    _points = _points
-                                        .map((pt) =>
-                                            pt.id == updatedPt.id
-                                                ? updatedPt
-                                                : pt)
-                                        .toList();
+                                    _editingPointId = ptId;
+                                    _tab = _NavDestination.capture;
                                   });
-                                  _storage.savePoints(_points);
                                 },
+                                onChangeInternalData: (nextInternal) {
+                                  _updateProject(
+                                    project.copyWith(
+                                      internalData: nextInternal,
+                                      updatedAtMillis:
+                                          DateTime.now().millisecondsSinceEpoch,
+                                    ),
+                                  );
+                                },
+                                onEditInternalRoom: (roomId, {wallId}) {
+                                  final targetRoom = internalData.rooms
+                                      .cast<InternalRoom?>()
+                                      .firstWhere(
+                                        (r) => r?.id == roomId,
+                                        orElse: () => null,
+                                      );
+                                  final nextInternal = internalData.copyWith(
+                                    activeFloorId: targetRoom?.floorId ??
+                                        internalData.activeFloorId,
+                                    activeRoomId: roomId,
+                                    activeWallId: wallId ??
+                                        (targetRoom != null &&
+                                                targetRoom.walls.isNotEmpty
+                                            ? targetRoom.walls.first.id
+                                            : internalData.activeWallId),
+                                  );
+                                  _updateProject(
+                                    project.copyWith(
+                                      internalData: nextInternal,
+                                      updatedAtMillis:
+                                          DateTime.now().millisecondsSinceEpoch,
+                                    ),
+                                  );
+                                  setState(() => _tab = _NavDestination.capture);
+                                },
+                                onOpenInternalPlanimetry: (floorId, roomId) {
+                                  final nextInternal = internalData.copyWith(
+                                    activeFloorId: floorId,
+                                    activeRoomId: roomId,
+                                  );
+                                  _updateProject(
+                                    project.copyWith(
+                                      internalData: nextInternal,
+                                      updatedAtMillis:
+                                          DateTime.now().millisecondsSinceEpoch,
+                                    ),
+                                  );
+                                  setState(
+                                      () => _tab = _NavDestination.planimetry);
+                                },
+                                onUpdatePoint: _updatePoint,
                                 onDeletePoint: (ptId) {
                                   setState(() {
                                     _points = _points
                                         .where((e) => e.id != ptId)
                                         .toList();
+                                    if (_editingPointId == ptId) {
+                                      _editingPointId = null;
+                                    }
                                   });
                                   _storage.savePoints(_points);
                                 },
@@ -570,6 +707,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                           .where(
                                               (pt) => pt.projectId != project.id)
                                           .toList();
+                                      _editingPointId = null;
                                     });
                                     _storage.savePoints(_points);
                                   }
@@ -609,6 +747,8 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                                 savedProjectsCount: _projects.length,
                                 onFinishProject: () =>
                                     _finishProject(scaffoldCtx, project),
+                                onUnlockProject: () =>
+                                    _unlockProject(scaffoldCtx, project),
                                 onNewProject: () =>
                                     _createNewProject(scaffoldCtx),
                                 onEditOrOpenProjects: () =>

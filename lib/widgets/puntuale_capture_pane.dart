@@ -6,6 +6,7 @@ import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/plan_resolver.dart';
+import 'camera_crosshair_modal.dart';
 import 'crosshair_editor_modal.dart';
 import 'disto_model_toggle.dart';
 import 'photo_preview_modal.dart';
@@ -16,9 +17,13 @@ class PuntualeCapturePane extends StatefulWidget {
   final List<SurveyPoint> projectPoints;
   final PhotoSource photoSource;
   final ValueChanged<SurveyPoint> onAddPoint;
+  final ValueChanged<SurveyPoint> onUpdatePoint;
   final ValueChanged<int> onDeletePoint;
+  final VoidCallback onUnlockProject;
+  final int? editingPointId;
+  final ValueChanged<int?>? onEditingPointIdChanged;
   final ValueChanged<DistoModel> onDistoModelChanged;
-  final Future<void> Function(int planNumber, {ImageSource? sourceOverride})
+  final Future<String?> Function(int planNumber, {ImageSource? sourceOverride})
       onCapturePlan;
   final ValueChanged<int> onRemovePlan;
   final void Function(int planNumber, String label) onRenamePlan;
@@ -29,7 +34,11 @@ class PuntualeCapturePane extends StatefulWidget {
     required this.projectPoints,
     required this.photoSource,
     required this.onAddPoint,
+    required this.onUpdatePoint,
     required this.onDeletePoint,
+    required this.onUnlockProject,
+    this.editingPointId,
+    this.onEditingPointIdChanged,
     required this.onDistoModelChanged,
     required this.onCapturePlan,
     required this.onRemovePlan,
@@ -41,12 +50,15 @@ class PuntualeCapturePane extends StatefulWidget {
 }
 
 class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
+  final _formKey = GlobalKey();
   final _measureCtrl = TextEditingController();
   final _fromCtrl = TextEditingController(text: '');
   final _toCtrl = TextEditingController(text: '');
   final _notesCtrl = TextEditingController();
   final _picker = ImagePicker();
 
+  int? _editingPointId;
+  DistoModel? _editingDistoModel;
   String? _screenImgPath;
   bool _isReadingOcr = false;
   int _planIndex = 1;
@@ -61,10 +73,57 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
   String? _refARawPath;
   CrosshairParams _refAParams = CrosshairParams.defaults;
 
+  SurveyPoint? _findPointById(int? id) {
+    if (id == null) return null;
+    for (final pt in widget.projectPoints) {
+      if (pt.id == id) return pt;
+    }
+    return null;
+  }
+
+  int _pointDisplayNumber(int? id) {
+    if (id == null) return 0;
+    final idx = widget.projectPoints.indexWhere((p) => p.id == id);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
+  DistoModel get _effectiveDistoModel => _editingPointId != null
+      ? (_editingDistoModel ?? widget.activeProject.distoModel)
+      : widget.activeProject.distoModel;
+
   @override
   void initState() {
     super.initState();
     DistoOcrService.instance.warmUp();
+    if (widget.editingPointId != null) {
+      final pt = _findPointById(widget.editingPointId);
+      if (pt != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _loadPointIntoForm(pt, notifyParent: false);
+        });
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PuntualeCapturePane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeProject.id != widget.activeProject.id) {
+      _clearForm(notifyParent: false);
+      return;
+    }
+    if (widget.editingPointId != null &&
+        widget.editingPointId != _editingPointId) {
+      final pt = _findPointById(widget.editingPointId);
+      if (pt != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _loadPointIntoForm(pt, notifyParent: false);
+        });
+      }
+    } else if (_editingPointId != null &&
+        _findPointById(_editingPointId) == null) {
+      _clearForm(notifyParent: false);
+    }
   }
 
   @override
@@ -74,6 +133,157 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     _toCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  void _clearForm({bool notifyParent = true}) {
+    _measureCtrl.clear();
+    _notesCtrl.clear();
+    setState(() {
+      _editingPointId = null;
+      _editingDistoModel = null;
+      _screenImgPath = null;
+      _planParams = null;
+      _planFromParams = null;
+      _refDaImgPath = null;
+      _refDaRawPath = null;
+      _refDaParams = CrosshairParams.defaults;
+      _refAImgPath = null;
+      _refARawPath = null;
+      _refAParams = CrosshairParams.defaults;
+    });
+    if (notifyParent) {
+      widget.onEditingPointIdChanged?.call(null);
+    }
+  }
+
+  void _cancelEdit() {
+    _fromCtrl.clear();
+    _toCtrl.clear();
+    _clearForm(notifyParent: true);
+  }
+
+  void _loadPointIntoForm(
+    SurveyPoint pt, {
+    bool notifyParent = true,
+    bool scrollToForm = true,
+  }) {
+    _measureCtrl.text = pt.measure;
+    _fromCtrl.text = pt.fromPoint;
+    _toCtrl.text = pt.toPoint;
+    _notesCtrl.text = pt.notes;
+    setState(() {
+      _editingPointId = pt.id;
+      _editingDistoModel = pt.distoModel;
+      _screenImgPath = pt.screenImgPath;
+      _planIndex = pt.planIndex;
+      _planParams = pt.planParams;
+      _planFromParams = pt.planFromParams;
+      _refDaImgPath = pt.refDaImgPath;
+      _refDaRawPath = pt.refDaRawPath;
+      _refDaParams = pt.refDaParams;
+      _refAImgPath = pt.refAImgPath;
+      _refARawPath = pt.refARawPath;
+      _refAParams = pt.refAParams;
+    });
+    if (notifyParent) {
+      widget.onEditingPointIdChanged?.call(pt.id);
+    }
+    if (scrollToForm) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _formKey.currentContext;
+        if (ctx != null && ctx.mounted) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+            alignment: 0.0,
+          );
+        }
+      });
+    }
+  }
+
+  Future<bool> _promptUnlockProject(String actionLabel) async {
+    final unlock = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Progetto chiuso'),
+        content: Text(
+          'Questo progetto è chiuso. Vuoi riaprirlo ora per $actionLabel?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annulla'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.lock_open, size: 16),
+            label: const Text('Riapri e modifica'),
+          ),
+        ],
+      ),
+    );
+    if (unlock != true || !mounted) return false;
+    widget.onUnlockProject();
+    return true;
+  }
+
+  Future<void> _requestEditPoint(SurveyPoint pt) async {
+    final isClosed = widget.activeProject.status == ProjectStatus.closed;
+    if (isClosed) {
+      final unlocked = await _promptUnlockProject('modificare questo punto');
+      if (!unlocked || !mounted) return;
+    }
+    _loadPointIntoForm(pt);
+    final numLabel = _pointDisplayNumber(pt.id);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Punto ${numLabel > 0 ? "#$numLabel " : ""}caricato nel modulo: modifica i campi e premi "Salva modifiche".',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _confirmDeletePoint(SurveyPoint pt, int displayNumber) async {
+    final isClosed = widget.activeProject.status == ProjectStatus.closed;
+    if (isClosed) {
+      final unlocked = await _promptUnlockProject('eliminare questo punto');
+      if (!unlocked || !mounted) return;
+    }
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Eliminare il punto #$displayNumber?'),
+        content: Text(
+          'Misura: ${pt.measure.isEmpty ? "-" : "${pt.measure} m"} (${pt.fromPoint.isEmpty ? "-" : pt.fromPoint} → ${pt.toPoint.isEmpty ? "-" : pt.toPoint}).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Elimina'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (_editingPointId == pt.id) {
+      _cancelEdit();
+    }
+    widget.onDeletePoint(pt.id);
   }
 
   ImageSource get _pickerSource => widget.photoSource == PhotoSource.gallery
@@ -86,7 +296,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     DistoModel? modelOverride,
   }) async {
     if (_isReadingOcr || !mounted) return;
-    final activeModel = modelOverride ?? widget.activeProject.distoModel;
+    final activeModel = modelOverride ?? _effectiveDistoModel;
     setState(() => _isReadingOcr = true);
     try {
       final res = await DistoOcrService.instance.readMeasure(
@@ -143,9 +353,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     }
   }
 
-  Future<void> _pickScreenPhoto() async {
-    final picked =
-        await _picker.pickImage(source: _pickerSource, imageQuality: 88);
+  Future<void> _pickScreenPhoto({ImageSource? sourceOverride}) async {
+    final picked = await _picker.pickImage(
+      source: sourceOverride ?? _pickerSource,
+      imageQuality: 88,
+    );
     if (picked != null && mounted) {
       setState(() => _screenImgPath = picked.path);
       await _runOcrOnImage(picked.path);
@@ -154,7 +366,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
 
   Future<void> _openMeasureExtractHelper() async {
     final ctrl = TextEditingController(text: _measureCtrl.text);
-    bool triggerOcr = false;
+    String? helperAction;
     final extracted = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -174,13 +386,36 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                 onPressed: _isReadingOcr
                     ? null
                     : () {
-                        triggerOcr = true;
+                        helperAction = 'OCR';
                         Navigator.of(ctx).pop();
                       },
                 icon: const Icon(Icons.refresh, size: 17),
                 label: const Text('Rileggi foto OCR'),
               ),
             ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () {
+                    helperAction = 'CAMERA';
+                    Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                  label: const Text('Camera', style: TextStyle(fontSize: 12)),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    helperAction = 'GALLERY';
+                    Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.photo_library_outlined, size: 16),
+                  label: const Text('Galleria', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
             TextField(
               controller: ctrl,
@@ -212,8 +447,16 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       ),
     );
     ctrl.dispose();
-    if (triggerOcr && _screenImgPath != null && mounted) {
+    if (helperAction == 'OCR' && _screenImgPath != null && mounted) {
       await _runOcrOnImage(_screenImgPath!);
+      return;
+    }
+    if (helperAction == 'CAMERA' && mounted) {
+      await _pickScreenPhoto(sourceOverride: ImageSource.camera);
+      return;
+    }
+    if (helperAction == 'GALLERY' && mounted) {
+      await _pickScreenPhoto(sourceOverride: ImageSource.gallery);
       return;
     }
     if (extracted != null && extracted.isNotEmpty && mounted) {
@@ -221,60 +464,73 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     }
   }
 
-  Future<void> _pickAndCalibrateRef({required bool isDa}) async {
-    final picked =
-        await _picker.pickImage(source: _pickerSource, imageQuality: 90);
-    if (picked == null || !mounted) return;
+  bool _hasBurnedRefPin({required bool isDa}) {
+    final img = isDa ? _refDaImgPath : _refAImgPath;
+    final raw = isDa ? _refDaRawPath : _refARawPath;
+    if (img == null || img.isEmpty) return false;
+    // If raw is null (legacy point) or differs from burned img, a crosshair was burned.
+    return raw == null || img != raw;
+  }
+
+  Future<void> _captureRefWithLiveCrosshair({required bool isDa}) async {
     final initial = isDa ? _refDaParams : _refAParams;
-    final ptLabel =
-        isDa ? _fromCtrl.text.trim() : _toCtrl.text.trim();
+    final ptLabel = isDa ? _fromCtrl.text.trim() : _toCtrl.text.trim();
     final measLabel = formatMeasureQuotaLabel(_measureCtrl.text);
-    final result = await showCrosshairEditorModal(
+    final res = await showLiveCameraCrosshairModal(
       context,
-      rawImgPath: picked.path,
       initialParams: initial,
       isDa: isDa,
       toPointLabel: _toCtrl.text.trim(),
       pointLabel: ptLabel,
       measureLabel: measLabel,
     );
-    if (!mounted) return;
-    if (result != null) {
-      setState(() {
-        if (isDa) {
-          _refDaRawPath = picked.path;
-          _refDaImgPath = result.burnedImgPath;
-          _refDaParams = result.params;
-        } else {
-          _refARawPath = picked.path;
-          _refAImgPath = result.burnedImgPath;
-          _refAParams = result.params;
-        }
-      });
-    } else {
-      // Fallback: still keep raw image with pin burned if dismissed
-      final burned = await saveBurnedCrosshairFile(
-        picked.path,
-        initial,
-        isDa ? 'rif_DA' : 'rif_A',
-        toPointLabel: ptLabel.isNotEmpty
-            ? (isDa ? 'DA: $ptLabel' : 'A: $ptLabel')
-            : (isDa ? 'DA' : 'A'),
-        measureLabel: measLabel,
-        isDa: isDa,
-        showBadge: true,
+    if (res == null || !mounted) return;
+    setState(() {
+      if (isDa) {
+        _refDaRawPath = res.rawImgPath;
+        _refDaImgPath = res.burnedImgPath;
+        _refDaParams = res.params;
+      } else {
+        _refARawPath = res.rawImgPath;
+        _refAImgPath = res.burnedImgPath;
+        _refAParams = res.params;
+      }
+    });
+    if (!res.hasPinBurned) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Foto caricata da galleria. Tocca "Metti pin" quando vuoi posizionare il reticolo.',
+          ),
+          duration: Duration(seconds: 2),
+        ),
       );
-      if (!mounted) return;
-      setState(() {
-        if (isDa) {
-          _refDaRawPath = picked.path;
-          _refDaImgPath = burned ?? picked.path;
-        } else {
-          _refARawPath = picked.path;
-          _refAImgPath = burned ?? picked.path;
-        }
-      });
     }
+  }
+
+  Future<void> _pickRefFromGallery({required bool isDa}) async {
+    final picked =
+        await _picker.pickImage(source: ImageSource.gallery, imageQuality: 90);
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isDa) {
+        _refDaRawPath = picked.path;
+        _refDaImgPath = picked.path;
+        _refDaParams = CrosshairParams.defaults;
+      } else {
+        _refARawPath = picked.path;
+        _refAImgPath = picked.path;
+        _refAParams = CrosshairParams.defaults;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Foto caricata da galleria. Tocca "Metti pin" per aggiungere il reticolo.',
+        ),
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   Future<void> _reEditRefCrosshair({required bool isDa}) async {
@@ -310,6 +566,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
 
   int get _effectivePlanIndex {
     final plans = widget.activeProject.activePlans;
+    if (_editingPointId != null) return _planIndex;
     if (plans.any((p) => p.index == _planIndex)) return _planIndex;
     if (plans.isNotEmpty) return plans.first.index;
     return 1;
@@ -351,10 +608,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       ),
     );
     if (src == null || !mounted) return;
-    await widget.onCapturePlan(nextIdx, sourceOverride: src);
+    final newPath = await widget.onCapturePlan(nextIdx, sourceOverride: src);
     if (!mounted) return;
-    final newPath = widget.activeProject.getPlanImgPath(nextIdx);
-    if (newPath != null && File(newPath).existsSync()) {
+    if (newPath != null && newPath.isNotEmpty) {
       setState(() {
         _planIndex = nextIdx;
         _planParams = null;
@@ -537,7 +793,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       return;
     }
 
-    final existing = resolvePlanOverlayMarkers(widget.projectPoints, targetIdx);
+    final existing = resolvePlanOverlayMarkers(
+      widget.projectPoints,
+      targetIdx,
+      excludePointId: _editingPointId,
+    );
     final res = await showPlanPointModal(
       context,
       planImgPath: planPath,
@@ -590,6 +850,47 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       );
       return;
     }
+    final existing = _findPointById(_editingPointId);
+    if (existing != null) {
+      final ptNum = _pointDisplayNumber(existing.id);
+      final updated = existing.copyWith(
+        distoModel: _effectiveDistoModel,
+        measure: m,
+        fromPoint: _fromCtrl.text.trim(),
+        toPoint: _toCtrl.text.trim(),
+        notes: _notesCtrl.text.trim(),
+        planIndex: _effectivePlanIndex,
+        planParams: _planParams,
+        clearPlanParams: _planParams == null,
+        planFromParams: _planFromParams,
+        clearPlanFromParams: _planFromParams == null,
+        screenImgPath: _screenImgPath,
+        clearScreenImgPath: _screenImgPath == null,
+        refDaImgPath: _refDaImgPath,
+        clearRefDaImgPath: _refDaImgPath == null,
+        refDaRawPath: _refDaRawPath,
+        clearRefDaRawPath: _refDaRawPath == null,
+        refDaParams: _refDaParams,
+        refAImgPath: _refAImgPath,
+        clearRefAImgPath: _refAImgPath == null,
+        refARawPath: _refARawPath,
+        clearRefARawPath: _refARawPath == null,
+        refAParams: _refAParams,
+      );
+      widget.onUpdatePoint(updated);
+      _fromCtrl.clear();
+      _toCtrl.clear();
+      _clearForm(notifyParent: true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Punto ${ptNum > 0 ? "#$ptNum " : ""}aggiornato con successo.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final now = DateTime.now().millisecondsSinceEpoch;
     final pt = SurveyPoint(
       id: now,
@@ -612,19 +913,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
       refAParams: _refAParams,
     );
     widget.onAddPoint(pt);
-    _measureCtrl.clear();
-    _notesCtrl.clear();
-    setState(() {
-      _screenImgPath = null;
-      _planParams = null;
-      _planFromParams = null;
-      _refDaImgPath = null;
-      _refDaRawPath = null;
-      _refDaParams = CrosshairParams.defaults;
-      _refAImgPath = null;
-      _refARawPath = null;
-      _refAParams = CrosshairParams.defaults;
-    });
+    _clearForm(notifyParent: true);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Punto aggiunto alla tabella del rilievo.')),
     );
@@ -633,7 +922,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
   @override
   Widget build(BuildContext context) {
     final isClosed = widget.activeProject.status == ProjectStatus.closed;
-    final activeModel = widget.activeProject.distoModel;
+    final isEditing = _editingPointId != null && _findPointById(_editingPointId) != null;
+    final editingNum = isEditing ? _pointDisplayNumber(_editingPointId) : 0;
+    final activeModel = _effectiveDistoModel;
     final plans = widget.activeProject.activePlans;
     final effectivePlanIndex = _effectivePlanIndex;
     final selectedPlanPath =
@@ -696,24 +987,127 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Card(
+            key: _formKey,
             color: sageBg,
             surfaceTintColor: Colors.transparent,
             margin: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(
+                color: isEditing
+                    ? const Color(0xFFEA580C)
+                    : sageBorder.withAlpha(isDark ? 160 : 120),
+                width: isEditing ? 2.0 : 1.0,
+              ),
+            ),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                if (isClosed) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626).withAlpha(24),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFFDC2626).withAlpha(120),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.lock_outline,
+                            size: 18, color: Color(0xFFDC2626)),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Progetto chiuso. Riaprilo per modificare misure, foto e planimetrie.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFDC2626),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFDC2626),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            minimumSize: Size.zero,
+                          ),
+                          onPressed: widget.onUnlockProject,
+                          icon: const Icon(Icons.lock_open, size: 14),
+                          label: const Text('Riapri',
+                              style: TextStyle(
+                                  fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (isEditing && !isClosed) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEA580C).withAlpha(28),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFEA580C)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.edit_outlined,
+                            size: 17, color: Color(0xFFEA580C)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Modifica punto #$editingNum (puoi cambiare misura, foto, planimetria e mirini)',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF9A3412),
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _cancelEdit,
+                          child: const Text(
+                            'Annulla',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFDC2626),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 // Header row + interactive DISTO Classic / D5 selector
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Nuova battuta / punto',
+                        isEditing
+                            ? 'Modifica punto #$editingNum'
+                            : 'Nuova battuta / punto',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
+                        style: const TextStyle(
                             fontSize: 13.5, fontWeight: FontWeight.w800),
                       ),
                     ),
@@ -725,7 +1119,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                       borderColor: sageBorder,
                       onChanged: (nextModel) {
                         if (nextModel == activeModel) return;
-                        widget.onDistoModelChanged(nextModel);
+                        if (isEditing) {
+                          setState(() => _editingDistoModel = nextModel);
+                        } else {
+                          widget.onDistoModelChanged(nextModel);
+                        }
                         if (_screenImgPath != null &&
                             File(_screenImgPath!).existsSync()) {
                           _runOcrOnImage(
@@ -1018,7 +1416,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                               ),
                             ),
                           const Spacer(),
-                          if (hasPlanImg && !isClosed)
+                          if (plans.isNotEmpty && !isClosed)
                             IconButton(
                               visualDensity: VisualDensity.compact,
                               padding: EdgeInsets.zero,
@@ -1114,6 +1512,18 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                                                       _planFromParams = null;
                                                     }
                                                   }),
+                                        ),
+                                      if (!plans.any((p) =>
+                                          p.index == effectivePlanIndex))
+                                        ChoiceChip(
+                                          visualDensity: VisualDensity.compact,
+                                          label: Text(
+                                            '${widget.activeProject.getPlanLabel(effectivePlanIndex)} (mancante)',
+                                            style:
+                                                const TextStyle(fontSize: 11),
+                                          ),
+                                          selected: true,
+                                          onSelected: null,
                                         ),
                                     ],
                                   ),
@@ -1231,18 +1641,23 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                 ),
                 const SizedBox(height: 10),
 
-                // SECTION 5: Rif. punto DA (with draggable perspective pin)
+                // SECTION 5: Rif. punto DA (live camera crosshair + deferred gallery pin)
                 _ReferencePhotoCard(
                   title: '5. Rif. DA ($fromTarget)',
                   imagePath: _refDaImgPath,
                   photoSource: widget.photoSource,
+                  hasBurnedPin: _hasBurnedRefPin(isDa: true),
                   canEdit: (_refDaRawPath != null || _refDaImgPath != null) &&
                       !isClosed,
                   disabled: isClosed,
                   pinCoordsText: _refDaImgPath != null
-                      ? 'Pin ${_refDaParams.xPct.toStringAsFixed(0)}%, ${_refDaParams.yPct.toStringAsFixed(0)}%'
+                      ? (_hasBurnedRefPin(isDa: true)
+                          ? 'Pin ${_refDaParams.xPct.toStringAsFixed(0)}%, ${_refDaParams.yPct.toStringAsFixed(0)}%'
+                          : 'Nessun reticolo')
                       : null,
-                  onCapture: () => _pickAndCalibrateRef(isDa: true),
+                  onCaptureCamera: () =>
+                      _captureRefWithLiveCrosshair(isDa: true),
+                  onPickGallery: () => _pickRefFromGallery(isDa: true),
                   onEdit: () => _reEditRefCrosshair(isDa: true),
                   onRemove: () => setState(() {
                     _refDaImgPath = null;
@@ -1252,18 +1667,23 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                 ),
                 const SizedBox(height: 8),
 
-                // SECTION 6: Rif. punto A (with draggable perspective pin)
+                // SECTION 6: Rif. punto A (live camera crosshair + deferred gallery pin)
                 _ReferencePhotoCard(
                   title: '6. Rif. punto $toTarget',
                   imagePath: _refAImgPath,
                   photoSource: widget.photoSource,
+                  hasBurnedPin: _hasBurnedRefPin(isDa: false),
                   canEdit: (_refARawPath != null || _refAImgPath != null) &&
                       !isClosed,
                   disabled: isClosed,
                   pinCoordsText: _refAImgPath != null
-                      ? 'Pin ${_refAParams.xPct.toStringAsFixed(0)}%, ${_refAParams.yPct.toStringAsFixed(0)}%'
+                      ? (_hasBurnedRefPin(isDa: false)
+                          ? 'Pin ${_refAParams.xPct.toStringAsFixed(0)}%, ${_refAParams.yPct.toStringAsFixed(0)}%'
+                          : 'Nessun reticolo')
                       : null,
-                  onCapture: () => _pickAndCalibrateRef(isDa: false),
+                  onCaptureCamera: () =>
+                      _captureRefWithLiveCrosshair(isDa: false),
+                  onPickGallery: () => _pickRefFromGallery(isDa: false),
                   onEdit: () => _reEditRefCrosshair(isDa: false),
                   onRemove: () => setState(() {
                     _refAImgPath = null;
@@ -1273,20 +1693,59 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                 ),
                 const SizedBox(height: 12),
 
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF6E8B6B),
-                    minimumSize: const Size.fromHeight(46),
+                if (isEditing && !isClosed) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                          ),
+                          onPressed: _cancelEdit,
+                          child: const Text('Annulla',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFEA580C),
+                            minimumSize: const Size.fromHeight(46),
+                          ),
+                          onPressed: _savePoint,
+                          icon: const Icon(Icons.save_outlined),
+                          label: Text(
+                            'Salva modifiche #$editingNum',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  onPressed: isClosed ? null : _savePoint,
-                  icon: const Icon(Icons.add_circle_outline),
-                  label: Text(
-                    isClosed
-                        ? 'Progetto chiuso (riapri con Modifica)'
-                        : 'Aggiungi punto a tabella',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                ] else
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: isClosed
+                          ? const Color(0xFFDC2626)
+                          : const Color(0xFF6E8B6B),
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    onPressed:
+                        isClosed ? widget.onUnlockProject : _savePoint,
+                    icon: Icon(
+                      isClosed
+                          ? Icons.lock_open
+                          : Icons.add_circle_outline,
+                    ),
+                    label: Text(
+                      isClosed
+                          ? 'Riapri progetto per modificare'
+                          : 'Aggiungi punto a tabella',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1297,44 +1756,105 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
             color: sageSubCard,
             surfaceTintColor: Colors.transparent,
             margin: EdgeInsets.zero,
-            child: ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: widget.projectPoints.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (_, idx) {
-                final pt = widget.projectPoints[idx];
-                return ListTile(
-                  dense: true,
-                  leading: CircleAvatar(
-                    radius: 13,
-                    backgroundColor: const Color(0xFFEA580C),
-                    child: Text(
-                      '${idx + 1}',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                  child: Text(
+                    isClosed
+                        ? 'Punti salvati (${widget.projectPoints.length}) · tocca un punto per riaprire e modificare'
+                        : 'Punti salvati (${widget.projectPoints.length}) · tocca un punto o la matita per modificare',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF4B5D47),
                     ),
                   ),
-                  title: Text(
-                    '${pt.measure.isEmpty ? "-" : "${pt.measure} m"} (${pt.fromPoint.isEmpty ? "-" : pt.fromPoint} → ${pt.toPoint.isEmpty ? "-" : pt.toPoint})',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    [
-                      if (pt.notes.isNotEmpty) pt.notes,
-                      '${widget.activeProject.getPlanLabel(pt.planIndex)}${pt.planParams != null || pt.planFromParams != null ? " ✓" : ""}',
-                    ].join(' · '),
-                  ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline,
-                        color: Color(0xFFDC2626)),
-                    onPressed:
-                        isClosed ? null : () => widget.onDeletePoint(pt.id),
-                  ),
-                );
-              },
+                ),
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: widget.projectPoints.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (_, idx) {
+                    final pt = widget.projectPoints[idx];
+                    final isCurrentEdit = isEditing && _editingPointId == pt.id;
+                    final hasScreen = pt.screenImgPath != null &&
+                        File(pt.screenImgPath!).existsSync();
+                    final hasRefDa = pt.refDaImgPath != null &&
+                        File(pt.refDaImgPath!).existsSync();
+                    final hasRefA = pt.refAImgPath != null &&
+                        File(pt.refAImgPath!).existsSync();
+                    final hasPlanPin =
+                        pt.planParams != null || pt.planFromParams != null;
+                    return Container(
+                      decoration: isCurrentEdit
+                          ? BoxDecoration(
+                              color: const Color(0xFFEA580C).withAlpha(24),
+                              border: Border.all(
+                                color: const Color(0xFFEA580C),
+                                width: 1.5,
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                            )
+                          : null,
+                      child: ListTile(
+                        dense: true,
+                        onTap: () => _requestEditPoint(pt),
+                        leading: CircleAvatar(
+                          radius: 13,
+                          backgroundColor: isCurrentEdit
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFFEA580C),
+                          child: Text(
+                            '${idx + 1}',
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        title: Text(
+                          '${pt.measure.isEmpty ? "-" : "${pt.measure} m"} (${pt.fromPoint.isEmpty ? "-" : pt.fromPoint} → ${pt.toPoint.isEmpty ? "-" : pt.toPoint})',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          [
+                            if (isCurrentEdit) 'IN MODIFICA',
+                            if (pt.notes.isNotEmpty) pt.notes,
+                            '${widget.activeProject.getPlanLabel(pt.planIndex)}${hasPlanPin ? " ✓" : ""}',
+                            if (hasScreen) 'Schermo',
+                            if (hasRefDa) 'DA',
+                            if (hasRefA) 'A',
+                          ].join(' · '),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isClosed
+                                  ? 'Riapri e modifica punto'
+                                  : 'Modifica punto',
+                              icon: const Icon(Icons.edit_outlined, size: 19),
+                              onPressed: () => _requestEditPoint(pt),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Elimina punto',
+                              icon: const Icon(Icons.delete_outline,
+                                  color: Color(0xFFDC2626), size: 19),
+                              onPressed: () =>
+                                  _confirmDeletePoint(pt, idx + 1),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ),
         ],
@@ -1347,10 +1867,12 @@ class _ReferencePhotoCard extends StatelessWidget {
   final String title;
   final String? imagePath;
   final PhotoSource photoSource;
+  final bool hasBurnedPin;
   final bool canEdit;
   final bool disabled;
   final String? pinCoordsText;
-  final VoidCallback onCapture;
+  final VoidCallback onCaptureCamera;
+  final VoidCallback onPickGallery;
   final VoidCallback onEdit;
   final VoidCallback onRemove;
 
@@ -1358,10 +1880,12 @@ class _ReferencePhotoCard extends StatelessWidget {
     required this.title,
     required this.imagePath,
     required this.photoSource,
+    this.hasBurnedPin = true,
     required this.canEdit,
     required this.disabled,
     this.pinCoordsText,
-    required this.onCapture,
+    required this.onCaptureCamera,
+    required this.onPickGallery,
     required this.onEdit,
     required this.onRemove,
   });
@@ -1383,133 +1907,186 @@ class _ReferencePhotoCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: borderCol),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                if (hasImg && pinCoordsText != null)
-                  Text(
-                    '$pinCoordsText · tocca per spostare',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: isDark
-                          ? const Color(0xFFACB9A6)
-                          : const Color(0xFF4B5D47),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700),
                     ),
-                  ),
-              ],
-            ),
-          ),
-          if (hasImg) ...[
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                InkWell(
-                  onTap: () => showPhotoPreviewModal(
-                    context,
-                    imagePath: imagePath!,
-                    title: title,
-                    onEditPin: canEdit ? onEdit : null,
-                    editPinLabel: 'Sposta pin',
-                  ),
-                  borderRadius: BorderRadius.circular(8),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: SizedBox(
-                      width: 60,
-                      height: 44,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Image.file(File(imagePath!), fit: BoxFit.cover),
-                          if (canEdit)
-                            Align(
-                              alignment: Alignment.bottomCenter,
-                              child: Container(
-                                width: double.infinity,
-                                color: Colors.black.withAlpha(170),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 1.5),
-                                child: const Text(
-                                  'Pin',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w700,
+                    if (hasImg && pinCoordsText != null)
+                      Text(
+                        hasBurnedPin
+                            ? '$pinCoordsText · tocca per spostare'
+                            : '$pinCoordsText · tocca "Metti pin"',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight:
+                              hasBurnedPin ? FontWeight.w500 : FontWeight.w700,
+                          color: hasBurnedPin
+                              ? (isDark
+                                  ? const Color(0xFFACB9A6)
+                                  : const Color(0xFF4B5D47))
+                              : const Color(0xFFEA580C),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (hasImg) ...[
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    InkWell(
+                      onTap: () => showPhotoPreviewModal(
+                        context,
+                        imagePath: imagePath!,
+                        title: title,
+                        onEditPin: canEdit ? onEdit : null,
+                        editPinLabel:
+                            hasBurnedPin ? 'Sposta pin' : 'Metti pin',
+                      ),
+                      borderRadius: BorderRadius.circular(8),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 60,
+                          height: 44,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.file(File(imagePath!), fit: BoxFit.cover),
+                              if (canEdit)
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Container(
+                                    width: double.infinity,
+                                    color: hasBurnedPin
+                                        ? Colors.black.withAlpha(170)
+                                        : const Color(0xFFEA580C)
+                                            .withAlpha(220),
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 1.5),
+                                    child: Text(
+                                      hasBurnedPin ? 'Pin' : 'Metti pin',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (!disabled)
-                  Positioned(
-                    right: -4,
-                    top: -4,
-                    child: InkWell(
-                      onTap: onRemove,
-                      child: Container(
-                        width: 17,
-                        height: 17,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFDC2626),
-                          shape: BoxShape.circle,
+                            ],
+                          ),
                         ),
-                        child: const Icon(Icons.close,
-                            size: 11, color: Colors.white),
                       ),
                     ),
-                  ),
-              ],
-            ),
-            if (canEdit) ...[
-              const SizedBox(width: 6),
-              IconButton(
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.black87,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(36, 36),
+                    if (!disabled)
+                      Positioned(
+                        right: -4,
+                        top: -4,
+                        child: InkWell(
+                          onTap: onRemove,
+                          child: Container(
+                            width: 17,
+                            height: 17,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFDC2626),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.close,
+                                size: 11, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-                onPressed: onEdit,
-                tooltip: 'Sposta pin sul prospetto',
-                icon: const Icon(Icons.open_with, size: 17),
-              ),
+                if (canEdit) ...[
+                  const SizedBox(width: 6),
+                  IconButton(
+                    style: IconButton.styleFrom(
+                      backgroundColor: hasBurnedPin
+                          ? Colors.black87
+                          : const Color(0xFFEA580C),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(36, 36),
+                    ),
+                    onPressed: onEdit,
+                    tooltip: hasBurnedPin
+                        ? 'Sposta pin sul prospetto'
+                        : 'Metti reticolo sulla foto',
+                    icon: Icon(
+                      hasBurnedPin ? Icons.open_with : Icons.gps_fixed,
+                      size: 17,
+                    ),
+                  ),
+                ],
+              ],
             ],
-            const SizedBox(width: 6),
-          ],
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFEA580C),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              minimumSize: Size.zero,
-            ),
-            onPressed: disabled ? null : onCapture,
-            icon: Icon(
-              photoSource == PhotoSource.gallery
-                  ? Icons.image_outlined
-                  : Icons.gps_fixed,
-              size: 15,
-            ),
-            label: Text(
-              photoSource == PhotoSource.gallery ? 'Galleria' : 'Scatta',
-              style: const TextStyle(fontSize: 12),
-            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: photoSource == PhotoSource.camera
+                      ? const Color(0xFFEA580C)
+                      : const Color(0xFF4B5D47),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  minimumSize: Size.zero,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: disabled ? null : onCaptureCamera,
+                icon: const Icon(Icons.gps_fixed, size: 15),
+                label: const Text('Scatta con reticolo',
+                    style: TextStyle(fontSize: 11.5)),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: photoSource == PhotoSource.gallery
+                      ? const Color(0xFFEA580C).withAlpha(24)
+                      : null,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  minimumSize: Size.zero,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: disabled ? null : onPickGallery,
+                icon: const Icon(Icons.photo_library_outlined, size: 15),
+                label: const Text('Galleria',
+                    style: TextStyle(fontSize: 11.5)),
+              ),
+              if (hasImg && canEdit && !hasBurnedPin)
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    minimumSize: Size.zero,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: onEdit,
+                  icon: const Icon(Icons.gps_fixed, size: 15),
+                  label: const Text('Metti pin',
+                      style: TextStyle(fontSize: 11.5)),
+                ),
+            ],
           ),
         ],
       ),

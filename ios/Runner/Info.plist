@@ -66,5 +66,15 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Rilievo Disto utilizza la fotocamera per acquisire il display del distanziometro laser e le foto del rilievo.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Rilievo Disto accede alla libreria foto per importare immagini del distanziometro o allegare foto di cantiere.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Rilievo Disto salva nella libreria foto gli screenshot delle planimetrie e le immagini del rilievo.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Rilievo Disto utilizza la posizione GPS per associare coordinate geografiche al rilievo.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

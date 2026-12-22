@@ -6,6 +6,7 @@ class ProjectsBottomBar extends StatelessWidget {
   final ProjectStatus projectStatus;
   final int savedProjectsCount;
   final VoidCallback onFinishProject;
+  final VoidCallback? onUnlockProject;
   final VoidCallback onNewProject;
   final VoidCallback onEditOrOpenProjects;
   final VoidCallback onDeleteCurrentProject;
@@ -16,6 +17,7 @@ class ProjectsBottomBar extends StatelessWidget {
     required this.projectStatus,
     required this.savedProjectsCount,
     required this.onFinishProject,
+    this.onUnlockProject,
     required this.onNewProject,
     required this.onEditOrOpenProjects,
     required this.onDeleteCurrentProject,
@@ -71,11 +73,13 @@ class ProjectsBottomBar extends StatelessWidget {
         children: [
           Expanded(
             child: _BottomBarBtn(
-              icon: Icons.check_circle_outline,
-              label: isClosed ? 'Chiuso' : 'Fine',
-              bgColor: const Color(0xFF1D6F42),
+              icon: isClosed ? Icons.lock_open : Icons.check_circle_outline,
+              label: isClosed ? 'Riapri' : 'Fine',
+              bgColor: isClosed
+                  ? const Color(0xFFDC2626)
+                  : const Color(0xFF1D6F42),
               fgColor: Colors.white,
-              onTap: isClosed ? null : onFinishProject,
+              onTap: isClosed ? onUnlockProject : onFinishProject,
             ),
           ),
           const SizedBox(width: 6),
