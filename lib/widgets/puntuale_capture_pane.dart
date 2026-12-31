@@ -1932,6 +1932,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                   bottomSpacing: 8,
                   child: _ReferencePhotoCard(
                     title: 'Rif. DA ($fromTarget)',
+                    titlePrefix: 'Rif. DA',
+                    highlightedTarget: fromTarget,
+                    highlightIsDa: true,
                     imagePath: _refDaImgPath,
                     photoSource: widget.photoSource,
                     hasBurnedPin: _hasBurnedRefPin(isDa: true),
@@ -1964,6 +1967,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                   bottomSpacing: 0,
                   child: _ReferencePhotoCard(
                     title: 'Rif. A ($toTarget)',
+                    titlePrefix: 'Rif. A',
+                    highlightedTarget: toTarget,
+                    highlightIsDa: false,
                     imagePath: _refAImgPath,
                     photoSource: widget.photoSource,
                     hasBurnedPin: _hasBurnedRefPin(isDa: false),
@@ -2407,6 +2413,9 @@ class _PlusMediaActionButton extends StatelessWidget {
 
 class _ReferencePhotoCard extends StatelessWidget {
   final String title;
+  final String? titlePrefix;
+  final String? highlightedTarget;
+  final bool highlightIsDa;
   final String? imagePath;
   final PhotoSource photoSource;
   final bool hasBurnedPin;
@@ -2420,6 +2429,9 @@ class _ReferencePhotoCard extends StatelessWidget {
 
   const _ReferencePhotoCard({
     required this.title,
+    this.titlePrefix,
+    this.highlightedTarget,
+    this.highlightIsDa = true,
     required this.imagePath,
     required this.photoSource,
     this.hasBurnedPin = true,
@@ -2447,6 +2459,19 @@ class _ReferencePhotoCard extends StatelessWidget {
     final subtitleColor = !hasImg
         ? const Color(0xFFF3F4F6)
         : (isDark ? const Color(0xFFD2DDD0) : const Color(0xFF2E3C2B));
+    final targetTextColor = highlightIsDa
+        ? const Color(0xFF1D4ED8)
+        : const Color(0xFF374151);
+    final targetBgColor = highlightIsDa
+        ? ((!hasImg || isDark)
+            ? const Color(0xFFEFF6FF)
+            : const Color(0xFFDBEAFE).withAlpha(190))
+        : ((!hasImg || isDark)
+            ? const Color(0xFFF1F5F9)
+            : const Color(0xFFE2E8F0).withAlpha(210));
+    final targetBorderColor = highlightIsDa
+        ? const Color(0xFF2563EB).withAlpha((!hasImg || isDark) ? 190 : 120)
+        : const Color(0xFF4B5563).withAlpha((!hasImg || isDark) ? 190 : 120);
 
     return Container(
       padding: const EdgeInsets.all(11),
@@ -2481,21 +2506,72 @@ class _ReferencePhotoCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w900,
-                        color: titleColor,
-                        shadows: !hasImg
-                            ? const [
-                                Shadow(color: Colors.black, blurRadius: 5),
-                              ]
-                            : null,
+                    if (titlePrefix != null && highlightedTarget != null)
+                      Text.rich(
+                        TextSpan(
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: titleColor,
+                            shadows: !hasImg
+                                ? const [
+                                    Shadow(color: Colors.black, blurRadius: 5),
+                                  ]
+                                : null,
+                          ),
+                          children: [
+                            TextSpan(text: '$titlePrefix ('),
+                            WidgetSpan(
+                              alignment: PlaceholderAlignment.middle,
+                              child: Container(
+                                margin:
+                                    const EdgeInsets.symmetric(horizontal: 2),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: targetBgColor,
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(
+                                    color: targetBorderColor,
+                                    width: 1.0,
+                                  ),
+                                ),
+                                child: Text(
+                                  highlightedTarget!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.25,
+                                    height: 1.1,
+                                    color: targetTextColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const TextSpan(text: ')'),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    else
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          color: titleColor,
+                          shadows: !hasImg
+                              ? const [
+                                  Shadow(color: Colors.black, blurRadius: 5),
+                                ]
+                              : null,
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 1),
                     if (hasImg && pinCoordsText != null)
                       Text(
