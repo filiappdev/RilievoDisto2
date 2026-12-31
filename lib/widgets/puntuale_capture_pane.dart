@@ -619,6 +619,19 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     }
   }
 
+  Future<void> _captureNewPlan(ImageSource source) async {
+    final nextIdx = widget.activeProject.nextPlanIndex;
+    final newPath = await widget.onCapturePlan(nextIdx, sourceOverride: source);
+    if (!mounted) return;
+    if (newPath != null && newPath.isNotEmpty) {
+      setState(() {
+        _planIndex = nextIdx;
+        _planParams = null;
+        _planFromParams = null;
+      });
+    }
+  }
+
   Future<void> _renamePlanDialog(int planIndex) async {
     final currentLabel = widget.activeProject.getPlanLabel(planIndex);
     final ctrl = TextEditingController(
@@ -942,21 +955,38 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
 
     final baseTheme = Theme.of(context);
     final isDark = baseTheme.brightness == Brightness.dark;
-    // Sage-green palette matching user color swatch (zero pink tint)
-    final sageBg = isDark ? const Color(0xFF232A21) : const Color(0xFFACB9A6);
+    // High-contrast sage-green palette for outdoor sunlight readability
+    final sageBg = isDark ? const Color(0xFF1F261D) : const Color(0xFFBCC7B7);
     final sageSubCard =
-        isDark ? const Color(0xFF2E372B) : const Color(0xFFE9EEE7);
+        isDark ? const Color(0xFF2D3629) : const Color(0xFFF6F8F4);
     final sageBorder =
-        isDark ? const Color(0xFF424F3E) : const Color(0xFF8A9B83);
-    final inputFill = isDark ? const Color(0xFF1B211A) : Colors.white;
+        isDark ? const Color(0xFF6B7F66) : const Color(0xFF4B5E46);
+    final inputFill = isDark ? const Color(0xFF141913) : Colors.white;
+    final labelColor =
+        isDark ? const Color(0xFFF3F7F1) : const Color(0xFF121A11);
+    final mutedColor =
+        isDark ? const Color(0xFFD2DDD0) : const Color(0xFF2E3C2B);
+    final railColor =
+        isDark ? const Color(0xFF8FA38A) : const Color(0xFF3E503A);
     final sageScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFFACB9A6),
+      seedColor: const Color(0xFF566B50),
       brightness: baseTheme.brightness,
     ).copyWith(
       surface: sageBg,
       surfaceContainerLow: sageBg,
       surfaceContainerHighest: sageSubCard,
+      onSurface: labelColor,
     );
+
+    final hasScreenCaptured =
+        _screenImgPath != null && File(_screenImgPath!).existsSync();
+    final hasFromVal = _fromCtrl.text.trim().isNotEmpty;
+    final hasToVal = _toCtrl.text.trim().isNotEmpty;
+    final hasNoteVal = _notesCtrl.text.trim().isNotEmpty;
+    final hasRefDaCaptured =
+        _refDaImgPath != null && File(_refDaImgPath!).existsSync();
+    final hasRefACaptured =
+        _refAImgPath != null && File(_refAImgPath!).existsSync();
 
     return Theme(
       data: baseTheme.copyWith(
@@ -964,22 +994,33 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
         cardTheme: CardThemeData(
           color: sageBg,
           surfaceTintColor: Colors.transparent,
-          elevation: 1,
+          elevation: 1.5,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: sageBorder.withAlpha(isDark ? 160 : 120)),
+            side: BorderSide(color: sageBorder, width: 1.2),
           ),
         ),
         inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
           filled: true,
           fillColor: inputFill,
+          hintStyle: TextStyle(
+            color: isDark
+                ? const Color(0xFF9FB09B)
+                : const Color(0xFF4F5E4C),
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+          ),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: sageBorder),
+            borderSide: BorderSide(color: sageBorder, width: 1.2),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: sageBorder),
+            borderSide: BorderSide(color: sageBorder, width: 1.2),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xFFEA580C), width: 1.8),
           ),
         ),
       ),
@@ -994,10 +1035,8 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
               side: BorderSide(
-                color: isEditing
-                    ? const Color(0xFFEA580C)
-                    : sageBorder.withAlpha(isDark ? 160 : 120),
-                width: isEditing ? 2.0 : 1.0,
+                color: isEditing ? const Color(0xFFEA580C) : sageBorder,
+                width: isEditing ? 2.2 : 1.3,
               ),
             ),
             child: Padding(
@@ -1010,24 +1049,24 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDC2626).withAlpha(24),
+                      color: const Color(0xFFDC2626).withAlpha(28),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: const Color(0xFFDC2626).withAlpha(120),
+                        color: const Color(0xFFDC2626).withAlpha(160),
                       ),
                     ),
                     child: Row(
                       children: [
                         const Icon(Icons.lock_outline,
-                            size: 18, color: Color(0xFFDC2626)),
+                            size: 18, color: Color(0xFFB91C1C)),
                         const SizedBox(width: 8),
                         const Expanded(
                           child: Text(
                             'Progetto chiuso. Riaprilo per modificare misure, foto e planimetrie.',
                             style: TextStyle(
                               fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFDC2626),
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFB91C1C),
                             ),
                           ),
                         ),
@@ -1035,6 +1074,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFFDC2626),
+                            foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 6),
                             minimumSize: Size.zero,
@@ -1043,7 +1083,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                           icon: const Icon(Icons.lock_open, size: 14),
                           label: const Text('Riapri',
                               style: TextStyle(
-                                  fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                  fontSize: 11.5, fontWeight: FontWeight.w800)),
                         ),
                       ],
                     ),
@@ -1055,22 +1095,25 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEA580C).withAlpha(28),
+                      color: const Color(0xFFEA580C).withAlpha(32),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFEA580C)),
+                      border: Border.all(
+                          color: const Color(0xFFEA580C), width: 1.4),
                     ),
                     child: Row(
                       children: [
                         const Icon(Icons.edit_outlined,
-                            size: 17, color: Color(0xFFEA580C)),
+                            size: 17, color: Color(0xFFC2410C)),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             'Modifica punto #$editingNum (puoi cambiare misura, foto, planimetria e mirini)',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF9A3412),
+                              fontWeight: FontWeight.w800,
+                              color: isDark
+                                  ? const Color(0xFFFED7AA)
+                                  : const Color(0xFF7C2D12),
                             ),
                           ),
                         ),
@@ -1107,8 +1150,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                             : 'Nuova battuta / punto',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 13.5, fontWeight: FontWeight.w800),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: labelColor,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1137,489 +1183,134 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                 ),
                 const SizedBox(height: 10),
 
-                // ROW 1: Foto dello schermo + Misura (m)
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: sageSubCard,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: sageBorder),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            '1. Foto dello schermo',
-                            style: TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w700),
-                          ),
-                          if (_isReadingOcr)
-                            const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Color(0xFFEA580C),
-                                  ),
-                                ),
-                                SizedBox(width: 6),
-                                Text(
-                                  'Lettura OCR…',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFFEA580C),
-                                  ),
-                                ),
-                              ],
-                            )
-                          else if (_screenImgPath != null)
-                            const Text(
-                              'Foto acquisita',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF15803D),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _measureCtrl,
-                              enabled: !isClosed,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                      decimal: true),
-                              style: const TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFFEA580C),
-                              ),
-                              decoration: const InputDecoration(
-                                hintText: '0.000',
-                                suffixText: 'm',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                              onChanged: (v) {
-                                final clean = sanitizeDistoMeasureInput(v);
-                                if (clean != v) {
-                                  _measureCtrl.value = TextEditingValue(
-                                    text: clean,
-                                    selection: TextSelection.collapsed(
-                                        offset: clean.length),
-                                  );
-                                }
-                              },
-                            ),
-                          ),
-                          if (_screenImgPath != null &&
-                              File(_screenImgPath!).existsSync()) ...[
-                            const SizedBox(width: 8),
-                            Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                InkWell(
-                                  onTap: () => showPhotoPreviewModal(
-                                    context,
-                                    imagePath: _screenImgPath!,
-                                    title: '1. Foto schermo DISTO',
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Image.file(
-                                      File(_screenImgPath!),
-                                      width: 44,
-                                      height: 44,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                ),
-                                if (!isClosed)
-                                  Positioned(
-                                    right: -4,
-                                    top: -4,
-                                    child: InkWell(
-                                      onTap: () =>
-                                          setState(() => _screenImgPath = null),
-                                      child: Container(
-                                        width: 18,
-                                        height: 18,
-                                        decoration: const BoxDecoration(
-                                          color: Color(0xFFDC2626),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: const Icon(Icons.close,
-                                            size: 12, color: Colors.white),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                          const SizedBox(width: 8),
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFEA580C),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 12),
-                              minimumSize: Size.zero,
-                            ),
-                            onPressed: isClosed ? null : _pickScreenPhoto,
-                            icon: Icon(
-                              widget.photoSource == PhotoSource.gallery
-                                  ? Icons.image_outlined
-                                  : Icons.camera_alt_outlined,
-                              size: 16,
-                            ),
-                            label: const Text('Foto',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                          const SizedBox(width: 6),
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF6E8B6B),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 12),
-                              minimumSize: Size.zero,
-                            ),
-                            onPressed:
-                                isClosed ? null : _openMeasureExtractHelper,
-                            icon: const Icon(Icons.document_scanner_outlined,
-                                size: 16),
-                            label: const Text('Estrai',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // ROW 2: Misura da punto + Copia ultimo A punto
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      '2. Misura da punto',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                // Foto dello schermo + Misura (m)
+                _FlowStepRow(
+                  isFirst: true,
+                  isLast: false,
+                  isDone: hasScreenCaptured ||
+                      _measureCtrl.text.trim().isNotEmpty,
+                  lineColor: railColor,
+                  bottomSpacing: 10,
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: sageSubCard,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: sageBorder, width: 1.25),
                     ),
-                    if (widget.projectPoints.isNotEmpty && !isClosed)
-                      InkWell(
-                        onTap: _copyLastToPoint,
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Icon(Icons.copy,
-                                size: 13, color: Color(0xFFEA580C)),
-                            SizedBox(width: 4),
                             Text(
-                              'Copia ultimo "A punto"',
+                              'Foto dello schermo',
                               style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFFEA580C),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: labelColor,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: _fromCtrl,
-                  enabled: !isClosed,
-                  decoration: const InputDecoration(
-                    hintText: 'Es. Stazione 1 / Spigolo Nord',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-                const SizedBox(height: 8),
-
-                // ROW 3: A punto
-                const Text(
-                  '3. A punto',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: _toCtrl,
-                  enabled: !isClosed,
-                  decoration: const InputDecoration(
-                    hintText: 'Es. Spigolo Sud / Stipite finestra',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-                const SizedBox(height: 8),
-
-                // ROW 4: Note
-                const Text(
-                  '4. Note',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: _notesCtrl,
-                  enabled: !isClosed,
-                  decoration: const InputDecoration(
-                    hintText: 'Detta o scrivi una nota...',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Multi-planimetria card (+ photo/gallery, edit/replace/rename/delete)
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: sageSubCard,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: sageBorder),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const Text(
-                            'Planimetria',
-                            style: TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(width: 6),
-                          if (plans.isNotEmpty)
-                            Text(
-                              '(${plans.length})',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Color(0xFF64748B),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          const Spacer(),
-                          if (plans.isNotEmpty && !isClosed)
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                  minWidth: 32, minHeight: 32),
-                              tooltip: 'Modifica planimetria',
-                              onPressed: () =>
-                                  _openManagePlanSheet(effectivePlanIndex),
-                              icon: const Icon(Icons.edit_outlined, size: 17),
-                            ),
-                          const SizedBox(width: 4),
-                          FilledButton.tonalIcon(
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 9, vertical: 6),
-                              minimumSize: Size.zero,
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            onPressed: isClosed ? null : _openAddPlanSheet,
-                            icon: const Icon(Icons.add, size: 16),
-                            label: const Text('Aggiungi',
-                                style: TextStyle(
-                                    fontSize: 11, fontWeight: FontWeight.w700)),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      if (plans.isEmpty)
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Nessuna planimetria caricata. Premi + oppure aggiungi da foto o galleria.',
-                                style: TextStyle(
-                                    fontSize: 11, color: Color(0xFF64748B)),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            IconButton.filledTonal(
-                              tooltip: 'Scatta foto',
-                              onPressed: isClosed
-                                  ? null
-                                  : () => widget.onCapturePlan(
-                                        widget.activeProject.nextPlanIndex,
-                                        sourceOverride: ImageSource.camera,
-                                      ),
-                              icon: const Icon(Icons.camera_alt_outlined,
-                                  size: 18),
-                            ),
-                            const SizedBox(width: 4),
-                            IconButton.filledTonal(
-                              tooltip: 'Scegli da galleria',
-                              onPressed: isClosed
-                                  ? null
-                                  : () => widget.onCapturePlan(
-                                        widget.activeProject.nextPlanIndex,
-                                        sourceOverride: ImageSource.gallery,
-                                      ),
-                              icon: const Icon(Icons.photo_library_outlined,
-                                  size: 18),
-                            ),
-                          ],
-                        )
-                      else
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            if (_isReadingOcr)
+                              const Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    children: [
-                                      for (final plan in plans)
-                                        ChoiceChip(
-                                          visualDensity: VisualDensity.compact,
-                                          label: Text(
-                                            plan.displayName,
-                                            style:
-                                                const TextStyle(fontSize: 11),
-                                          ),
-                                          selected:
-                                              effectivePlanIndex == plan.index,
-                                          onSelected: isClosed
-                                              ? null
-                                              : (_) => setState(() {
-                                                    if (_planIndex !=
-                                                        plan.index) {
-                                                      _planIndex = plan.index;
-                                                      _planParams = null;
-                                                      _planFromParams = null;
-                                                    }
-                                                  }),
-                                        ),
-                                      if (!plans.any((p) =>
-                                          p.index == effectivePlanIndex))
-                                        ChoiceChip(
-                                          visualDensity: VisualDensity.compact,
-                                          label: Text(
-                                            '${widget.activeProject.getPlanLabel(effectivePlanIndex)} (mancante)',
-                                            style:
-                                                const TextStyle(fontSize: 11),
-                                          ),
-                                          selected: true,
-                                          onSelected: null,
-                                        ),
-                                    ],
+                                  SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Color(0xFFEA580C),
+                                    ),
                                   ),
-                                  const SizedBox(height: 5),
+                                  SizedBox(width: 6),
                                   Text(
-                                    hasPlanImg
-                                        ? (_planParams != null ||
-                                                _planFromParams != null
-                                            ? 'Quota: ${_fromCtrl.text.trim().isEmpty ? "DA" : _fromCtrl.text.trim()} → ${_toCtrl.text.trim().isEmpty ? "Punto" : _toCtrl.text.trim()}'
-                                            : 'Tocca miniatura per mettere il pin')
-                                        : 'Immagine mancante · usa Modifica',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontSize: 11, color: Color(0xFF64748B)),
+                                    'Lettura OCR…',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFC2410C),
+                                    ),
                                   ),
                                 ],
+                              )
+                            else if (_screenImgPath != null)
+                              const Text(
+                                'Foto acquisita',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF15803D),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _measureCtrl,
+                                enabled: !isClosed,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w900,
+                                  color: isDark
+                                      ? const Color(0xFFFB923C)
+                                      : const Color(0xFFC2410C),
+                                ),
+                                decoration: const InputDecoration(
+                                  hintText: '0.000',
+                                  suffixText: 'm',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                onChanged: (v) {
+                                  final clean = sanitizeDistoMeasureInput(v);
+                                  if (clean != v) {
+                                    _measureCtrl.value = TextEditingValue(
+                                      text: clean,
+                                      selection: TextSelection.collapsed(
+                                          offset: clean.length),
+                                    );
+                                  }
+                                },
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            if (hasPlanImg)
+                            if (_screenImgPath != null &&
+                                File(_screenImgPath!).existsSync()) ...[
+                              const SizedBox(width: 8),
                               Stack(
                                 clipBehavior: Clip.none,
                                 children: [
                                   InkWell(
-                                    onTap: isClosed
-                                        ? null
-                                        : () => _openPlanMarkerEditor(
-                                            planIndexOverride:
-                                                effectivePlanIndex),
-                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () => showPhotoPreviewModal(
+                                      context,
+                                      imagePath: _screenImgPath!,
+                                      title: 'Foto schermo DISTO',
+                                    ),
                                     child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: SizedBox(
-                                        width: 98,
-                                        height: 66,
-                                        child: Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            _PlanThumbnailOverlay(
-                                              planImgPath: selectedPlanPath,
-                                              fromParams: _planFromParams,
-                                              toParams: _planParams,
-                                              fromLabelText: _fromCtrl.text
-                                                      .trim()
-                                                      .isEmpty
-                                                  ? 'DA'
-                                                  : _fromCtrl.text.trim(),
-                                              labelText:
-                                                  _toCtrl.text.trim().isEmpty
-                                                      ? 'Punto'
-                                                      : _toCtrl.text.trim(),
-                                              measureText:
-                                                  formatMeasureQuotaLabel(
-                                                      _measureCtrl.text),
-                                            ),
-                                            Align(
-                                              alignment: Alignment.bottomCenter,
-                                              child: Container(
-                                                width: double.infinity,
-                                                color:
-                                                    Colors.black.withAlpha(175),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                        vertical: 2),
-                                                child: Text(
-                                                  (_planParams != null ||
-                                                          _planFromParams !=
-                                                              null)
-                                                      ? 'Modifica pin'
-                                                      : 'Metti pin',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 9.5,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.file(
+                                        File(_screenImgPath!),
+                                        width: 44,
+                                        height: 44,
+                                        fit: BoxFit.cover,
                                       ),
                                     ),
                                   ),
-                                  if ((_planParams != null ||
-                                          _planFromParams != null) &&
-                                      !isClosed)
+                                  if (!isClosed)
                                     Positioned(
                                       right: -4,
                                       top: -4,
                                       child: InkWell(
-                                        onTap: () => setState(() {
-                                          _planParams = null;
-                                          _planFromParams = null;
-                                        }),
+                                        onTap: () => setState(
+                                            () => _screenImgPath = null),
                                         child: Container(
                                           width: 18,
                                           height: 18,
@@ -1634,62 +1325,666 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                                     ),
                                 ],
                               ),
+                            ],
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFEA580C),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 11),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: isClosed ? null : _pickScreenPhoto,
+                              icon: Icon(
+                                widget.photoSource == PhotoSource.gallery
+                                    ? Icons.image_outlined
+                                    : Icons.camera_alt_outlined,
+                                size: 16,
+                              ),
+                              label: const Text(
+                                'Foto',
+                                style: TextStyle(
+                                    fontSize: 11.5, fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF3E5B3A),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 11),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed:
+                                  isClosed ? null : _openMeasureExtractHelper,
+                              icon: const Icon(Icons.document_scanner_outlined,
+                                  size: 16),
+                              label: const Text(
+                                'Estrai',
+                                style: TextStyle(
+                                    fontSize: 11.5, fontWeight: FontWeight.w800),
+                              ),
+                            ),
                           ],
                         ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 10),
 
-                // SECTION 5: Rif. punto DA (live camera crosshair + deferred gallery pin)
-                _ReferencePhotoCard(
-                  title: '5. Rif. DA ($fromTarget)',
-                  imagePath: _refDaImgPath,
-                  photoSource: widget.photoSource,
-                  hasBurnedPin: _hasBurnedRefPin(isDa: true),
-                  canEdit: (_refDaRawPath != null || _refDaImgPath != null) &&
-                      !isClosed,
-                  disabled: isClosed,
-                  pinCoordsText: _refDaImgPath != null
-                      ? (_hasBurnedRefPin(isDa: true)
-                          ? 'Pin ${_refDaParams.xPct.toStringAsFixed(0)}%, ${_refDaParams.yPct.toStringAsFixed(0)}%'
-                          : 'Nessun reticolo')
-                      : null,
-                  onCaptureCamera: () =>
-                      _captureRefWithLiveCrosshair(isDa: true),
-                  onPickGallery: () => _pickRefFromGallery(isDa: true),
-                  onEdit: () => _reEditRefCrosshair(isDa: true),
-                  onRemove: () => setState(() {
-                    _refDaImgPath = null;
-                    _refDaRawPath = null;
-                    _refDaParams = CrosshairParams.defaults;
-                  }),
+                // Misura da punto + Copia ultimo A punto
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: false,
+                  isDone: hasFromVal,
+                  lineColor: railColor,
+                  bottomSpacing: 8,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    decoration: BoxDecoration(
+                      color: sageSubCard,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: sageBorder, width: 1.25),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Misura da punto',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: labelColor,
+                              ),
+                            ),
+                            if (widget.projectPoints.isNotEmpty && !isClosed)
+                              InkWell(
+                                onTap: _copyLastToPoint,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.copy,
+                                      size: 13,
+                                      color: isDark
+                                          ? const Color(0xFFFB923C)
+                                          : const Color(0xFFC2410C),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Copia ultimo "A punto"',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: isDark
+                                            ? const Color(0xFFFB923C)
+                                            : const Color(0xFFC2410C),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        TextField(
+                          controller: _fromCtrl,
+                          enabled: !isClosed,
+                          style: TextStyle(
+                            color: labelColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Es. Stazione A / Spigolo Nord',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 8),
 
-                // SECTION 6: Rif. punto A (live camera crosshair + deferred gallery pin)
-                _ReferencePhotoCard(
-                  title: '6. Rif. punto $toTarget',
-                  imagePath: _refAImgPath,
-                  photoSource: widget.photoSource,
-                  hasBurnedPin: _hasBurnedRefPin(isDa: false),
-                  canEdit: (_refARawPath != null || _refAImgPath != null) &&
-                      !isClosed,
-                  disabled: isClosed,
-                  pinCoordsText: _refAImgPath != null
-                      ? (_hasBurnedRefPin(isDa: false)
-                          ? 'Pin ${_refAParams.xPct.toStringAsFixed(0)}%, ${_refAParams.yPct.toStringAsFixed(0)}%'
-                          : 'Nessun reticolo')
-                      : null,
-                  onCaptureCamera: () =>
-                      _captureRefWithLiveCrosshair(isDa: false),
-                  onPickGallery: () => _pickRefFromGallery(isDa: false),
-                  onEdit: () => _reEditRefCrosshair(isDa: false),
-                  onRemove: () => setState(() {
-                    _refAImgPath = null;
-                    _refARawPath = null;
-                    _refAParams = CrosshairParams.defaults;
-                  }),
+                // A punto
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: false,
+                  isDone: hasToVal,
+                  lineColor: railColor,
+                  bottomSpacing: 8,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    decoration: BoxDecoration(
+                      color: sageSubCard,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: sageBorder, width: 1.25),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'A punto',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: labelColor,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        TextField(
+                          controller: _toCtrl,
+                          enabled: !isClosed,
+                          style: TextStyle(
+                            color: labelColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Es. 100 / Spigolo Sud / Stipite finestra',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Note
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: false,
+                  isDone: hasNoteVal,
+                  lineColor: railColor,
+                  bottomSpacing: 10,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    decoration: BoxDecoration(
+                      color: sageSubCard,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: sageBorder, width: 1.25),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Note',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: labelColor,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        TextField(
+                          controller: _notesCtrl,
+                          enabled: !isClosed,
+                          style: TextStyle(
+                            color: labelColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Detta o scrivi una nota...',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Planimetria card with full-card plan_bg.jpg background, NO |+ Aggiungi, enlarged + camera/gallery buttons
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: false,
+                  isDone: hasPlanImg &&
+                      (_planParams != null || _planFromParams != null),
+                  lineColor: railColor,
+                  bottomSpacing: 10,
+                  child: Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1B1F18),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF8CA087)
+                            : const Color(0xFF2D3829),
+                        width: 1.4,
+                      ),
+                      image: DecorationImage(
+                        image: const AssetImage('assets/plan_bg.jpg'),
+                        fit: BoxFit.cover,
+                        colorFilter: ColorFilter.mode(
+                          Colors.black.withAlpha(plans.isEmpty ? 128 : 165),
+                          BlendMode.srcATop,
+                        ),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.map_outlined,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 6),
+                            const Text(
+                              'Planimetria',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white,
+                                shadows: [
+                                  Shadow(
+                                    color: Colors.black87,
+                                    blurRadius: 4,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (plans.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withAlpha(220),
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Text(
+                                  '${plans.length}',
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    color: Color(0xFF111810),
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            const Spacer(),
+                            if (plans.isNotEmpty && !isClosed)
+                              Material(
+                                color: Colors.black.withAlpha(155),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  side: BorderSide(
+                                      color: Colors.white.withAlpha(140)),
+                                ),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () =>
+                                      _openManagePlanSheet(effectivePlanIndex),
+                                  child: const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 5),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.edit_outlined,
+                                            size: 15, color: Colors.white),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'Gestisci',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (plans.isEmpty) ...[
+                          const Text(
+                            'Nessuna planimetria caricata. Scatta o scegli una mappa di sfondo:',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                              shadows: [
+                                Shadow(color: Colors.black, blurRadius: 4),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _PlusMediaActionButton(
+                                  icon: Icons.camera_alt_rounded,
+                                  label: 'Fotocamera',
+                                  backgroundColor: const Color(0xFFEA580C),
+                                  foregroundColor: Colors.white,
+                                  disabled: isClosed,
+                                  onPressed: isClosed
+                                      ? null
+                                      : () => _captureNewPlan(ImageSource.camera),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _PlusMediaActionButton(
+                                  icon: Icons.photo_library_rounded,
+                                  label: 'Galleria',
+                                  backgroundColor: const Color(0xFF15803D),
+                                  foregroundColor: Colors.white,
+                                  disabled: isClosed,
+                                  onPressed: isClosed
+                                      ? null
+                                      : () => _captureNewPlan(ImageSource.gallery),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ] else ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: [
+                                        for (final plan in plans)
+                                          ChoiceChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            backgroundColor:
+                                                Colors.white.withAlpha(228),
+                                            selectedColor:
+                                                const Color(0xFFEA580C),
+                                            checkmarkColor: Colors.white,
+                                            label: Text(
+                                              plan.displayName,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w800,
+                                                color: effectivePlanIndex ==
+                                                        plan.index
+                                                    ? Colors.white
+                                                    : const Color(0xFF121A11),
+                                              ),
+                                            ),
+                                            selected: effectivePlanIndex ==
+                                                plan.index,
+                                            onSelected: isClosed
+                                                ? null
+                                                : (_) => setState(() {
+                                                      if (_planIndex !=
+                                                          plan.index) {
+                                                        _planIndex = plan.index;
+                                                        _planParams = null;
+                                                        _planFromParams = null;
+                                                      }
+                                                    }),
+                                          ),
+                                        if (!plans.any((p) =>
+                                            p.index == effectivePlanIndex))
+                                          ChoiceChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            label: Text(
+                                              '${widget.activeProject.getPlanLabel(effectivePlanIndex)} (mancante)',
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            selected: true,
+                                            onSelected: null,
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      hasPlanImg
+                                          ? (_planParams != null ||
+                                                  _planFromParams != null
+                                              ? 'Quota: ${_fromCtrl.text.trim().isEmpty ? "DA" : _fromCtrl.text.trim()} → ${_toCtrl.text.trim().isEmpty ? "Punto" : _toCtrl.text.trim()}'
+                                              : 'Tocca miniatura per mettere il pin')
+                                          : 'Immagine mancante · usa Gestisci',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                        shadows: [
+                                          Shadow(
+                                            color: Colors.black,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              if (hasPlanImg)
+                                Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    InkWell(
+                                      onTap: isClosed
+                                          ? null
+                                          : () => _openPlanMarkerEditor(
+                                              planIndexOverride:
+                                                  effectivePlanIndex),
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(8.5),
+                                          child: SizedBox(
+                                            width: 98,
+                                            height: 66,
+                                            child: Stack(
+                                              fit: StackFit.expand,
+                                              children: [
+                                                _PlanThumbnailOverlay(
+                                                  planImgPath: selectedPlanPath,
+                                                  fromParams: _planFromParams,
+                                                  toParams: _planParams,
+                                                  fromLabelText: _fromCtrl.text
+                                                          .trim()
+                                                          .isEmpty
+                                                      ? 'DA'
+                                                      : _fromCtrl.text.trim(),
+                                                  labelText: _toCtrl.text
+                                                          .trim()
+                                                          .isEmpty
+                                                      ? 'Punto'
+                                                      : _toCtrl.text.trim(),
+                                                  measureText:
+                                                      formatMeasureQuotaLabel(
+                                                          _measureCtrl.text),
+                                                ),
+                                                Align(
+                                                  alignment:
+                                                      Alignment.bottomCenter,
+                                                  child: Container(
+                                                    width: double.infinity,
+                                                    color: Colors.black
+                                                        .withAlpha(195),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(vertical: 2),
+                                                    child: Text(
+                                                      (_planParams != null ||
+                                                              _planFromParams !=
+                                                                  null)
+                                                          ? 'Modifica pin'
+                                                          : 'Metti pin',
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 9.5,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if ((_planParams != null ||
+                                            _planFromParams != null) &&
+                                        !isClosed)
+                                      Positioned(
+                                        right: -5,
+                                        top: -5,
+                                        child: InkWell(
+                                          onTap: () => setState(() {
+                                            _planParams = null;
+                                            _planFromParams = null;
+                                          }),
+                                          child: Container(
+                                            width: 20,
+                                            height: 20,
+                                            decoration: const BoxDecoration(
+                                              color: Color(0xFFDC2626),
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: const Icon(Icons.close,
+                                                size: 13, color: Colors.white),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                          if (!isClosed) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _PlusMediaActionButton(
+                                    icon: Icons.camera_alt_rounded,
+                                    label: 'Nuova foto',
+                                    backgroundColor: const Color(0xFFEA580C),
+                                    foregroundColor: Colors.white,
+                                    disabled: false,
+                                    compact: true,
+                                    onPressed: () =>
+                                        _captureNewPlan(ImageSource.camera),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _PlusMediaActionButton(
+                                    icon: Icons.photo_library_rounded,
+                                    label: 'Nuovo file',
+                                    backgroundColor: const Color(0xFF15803D),
+                                    foregroundColor: Colors.white,
+                                    disabled: false,
+                                    compact: true,
+                                    onPressed: () =>
+                                        _captureNewPlan(ImageSource.gallery),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Rif. punto DA (live camera crosshair + deferred gallery pin)
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: false,
+                  isDone: hasRefDaCaptured,
+                  lineColor: railColor,
+                  bottomSpacing: 8,
+                  child: _ReferencePhotoCard(
+                    title: 'Rif. DA ($fromTarget)',
+                    imagePath: _refDaImgPath,
+                    photoSource: widget.photoSource,
+                    hasBurnedPin: _hasBurnedRefPin(isDa: true),
+                    canEdit: (_refDaRawPath != null || _refDaImgPath != null) &&
+                        !isClosed,
+                    disabled: isClosed,
+                    pinCoordsText: _refDaImgPath != null
+                        ? (_hasBurnedRefPin(isDa: true)
+                            ? 'Pin ${_refDaParams.xPct.toStringAsFixed(0)}%, ${_refDaParams.yPct.toStringAsFixed(0)}%'
+                            : 'Nessun reticolo')
+                        : null,
+                    onCaptureCamera: () =>
+                        _captureRefWithLiveCrosshair(isDa: true),
+                    onPickGallery: () => _pickRefFromGallery(isDa: true),
+                    onEdit: () => _reEditRefCrosshair(isDa: true),
+                    onRemove: () => setState(() {
+                      _refDaImgPath = null;
+                      _refDaRawPath = null;
+                      _refDaParams = CrosshairParams.defaults;
+                    }),
+                  ),
+                ),
+
+                // Rif. punto A (live camera crosshair + deferred gallery pin)
+                _FlowStepRow(
+                  isFirst: false,
+                  isLast: true,
+                  isDone: hasRefACaptured,
+                  lineColor: railColor,
+                  bottomSpacing: 0,
+                  child: _ReferencePhotoCard(
+                    title: 'Rif. A ($toTarget)',
+                    imagePath: _refAImgPath,
+                    photoSource: widget.photoSource,
+                    hasBurnedPin: _hasBurnedRefPin(isDa: false),
+                    canEdit: (_refARawPath != null || _refAImgPath != null) &&
+                        !isClosed,
+                    disabled: isClosed,
+                    pinCoordsText: _refAImgPath != null
+                        ? (_hasBurnedRefPin(isDa: false)
+                            ? 'Pin ${_refAParams.xPct.toStringAsFixed(0)}%, ${_refAParams.yPct.toStringAsFixed(0)}%'
+                            : 'Nessun reticolo')
+                        : null,
+                    onCaptureCamera: () =>
+                        _captureRefWithLiveCrosshair(isDa: false),
+                    onPickGallery: () => _pickRefFromGallery(isDa: false),
+                    onEdit: () => _reEditRefCrosshair(isDa: false),
+                    onRemove: () => setState(() {
+                      _refAImgPath = null;
+                      _refARawPath = null;
+                      _refAParams = CrosshairParams.defaults;
+                    }),
+                  ),
                 ),
                 const SizedBox(height: 12),
 
@@ -1699,11 +1994,14 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                       Expanded(
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(46),
+                            backgroundColor: sageSubCard,
+                            foregroundColor: labelColor,
+                            side: BorderSide(color: sageBorder, width: 1.4),
+                            minimumSize: const Size.fromHeight(48),
                           ),
                           onPressed: _cancelEdit,
                           child: const Text('Annulla',
-                              style: TextStyle(fontWeight: FontWeight.w700)),
+                              style: TextStyle(fontWeight: FontWeight.w800)),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1712,13 +2010,14 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFFEA580C),
-                            minimumSize: const Size.fromHeight(46),
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size.fromHeight(48),
                           ),
                           onPressed: _savePoint,
                           icon: const Icon(Icons.save_outlined),
                           label: Text(
                             'Salva modifiche #$editingNum',
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
                           ),
                         ),
                       ),
@@ -1729,8 +2028,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                     style: FilledButton.styleFrom(
                       backgroundColor: isClosed
                           ? const Color(0xFFDC2626)
-                          : const Color(0xFF6E8B6B),
-                      minimumSize: const Size.fromHeight(46),
+                          : const Color(0xFF3E5B3A),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(48),
                     ),
                     onPressed:
                         isClosed ? widget.onUnlockProject : _savePoint,
@@ -1743,7 +2043,10 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                       isClosed
                           ? 'Riapri progetto per modificare'
                           : 'Aggiungi punto a tabella',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
                     ),
                   ),
               ],
@@ -1756,19 +2059,23 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
             color: sageSubCard,
             surfaceTintColor: Colors.transparent,
             margin: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: sageBorder, width: 1.3),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                   child: Text(
                     isClosed
                         ? 'Punti salvati (${widget.projectPoints.length}) · tocca un punto per riaprire e modificare'
                         : 'Punti salvati (${widget.projectPoints.length}) · tocca un punto o la matita per modificare',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF4B5D47),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: mutedColor,
                     ),
                   ),
                 ),
@@ -1776,7 +2083,8 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: widget.projectPoints.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  separatorBuilder: (_, __) =>
+                      Divider(height: 1, color: sageBorder.withAlpha(110)),
                   itemBuilder: (_, idx) {
                     final pt = widget.projectPoints[idx];
                     final isCurrentEdit = isEditing && _editingPointId == pt.id;
@@ -1791,10 +2099,10 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                     return Container(
                       decoration: isCurrentEdit
                           ? BoxDecoration(
-                              color: const Color(0xFFEA580C).withAlpha(24),
+                              color: const Color(0xFFEA580C).withAlpha(28),
                               border: Border.all(
                                 color: const Color(0xFFEA580C),
-                                width: 1.5,
+                                width: 1.6,
                               ),
                               borderRadius: BorderRadius.circular(10),
                             )
@@ -1803,7 +2111,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                         dense: true,
                         onTap: () => _requestEditPoint(pt),
                         leading: CircleAvatar(
-                          radius: 13,
+                          radius: 13.5,
                           backgroundColor: isCurrentEdit
                               ? const Color(0xFF15803D)
                               : const Color(0xFFEA580C),
@@ -1811,13 +2119,16 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                             '${idx + 1}',
                             style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800),
                           ),
                         ),
                         title: Text(
                           '${pt.measure.isEmpty ? "-" : "${pt.measure} m"} (${pt.fromPoint.isEmpty ? "-" : pt.fromPoint} → ${pt.toPoint.isEmpty ? "-" : pt.toPoint})',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: labelColor,
+                          ),
                         ),
                         subtitle: Text(
                           [
@@ -1828,6 +2139,10 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                             if (hasRefDa) 'DA',
                             if (hasRefA) 'A',
                           ].join(' · '),
+                          style: TextStyle(
+                            color: mutedColor,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1837,7 +2152,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
                               tooltip: isClosed
                                   ? 'Riapri e modifica punto'
                                   : 'Modifica punto',
-                              icon: const Icon(Icons.edit_outlined, size: 19),
+                              icon: Icon(
+                                Icons.edit_outlined,
+                                size: 19,
+                                color: labelColor,
+                              ),
                               onPressed: () => _requestEditPoint(pt),
                             ),
                             IconButton(
@@ -1862,6 +2181,229 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
     );
   }
 }
+
+class _FlowStepRow extends StatelessWidget {
+  final bool isFirst;
+  final bool isLast;
+  final bool isDone;
+  final Color lineColor;
+  final double bottomSpacing;
+  final Widget child;
+
+  const _FlowStepRow({
+    required this.isFirst,
+    required this.isLast,
+    required this.isDone,
+    required this.lineColor,
+    required this.bottomSpacing,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dotColor =
+        isDone ? const Color(0xFF15803D) : const Color(0xFFEA580C);
+    return Stack(
+      children: [
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 18,
+          child: CustomPaint(
+            painter: _FlowRailPainter(
+              isFirst: isFirst,
+              isLast: isLast,
+              lineColor: lineColor,
+              dotColor: dotColor,
+              isDone: isDone,
+            ),
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.only(left: 22, bottom: bottomSpacing),
+          child: child,
+        ),
+      ],
+    );
+  }
+}
+
+class _FlowRailPainter extends CustomPainter {
+  final bool isFirst;
+  final bool isLast;
+  final Color lineColor;
+  final Color dotColor;
+  final bool isDone;
+
+  const _FlowRailPainter({
+    required this.isFirst,
+    required this.isLast,
+    required this.lineColor,
+    required this.dotColor,
+    required this.isDone,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    const nodeY = 22.0;
+    final linePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+
+    if (!isFirst) {
+      canvas.drawLine(Offset(cx, 0), Offset(cx, nodeY - 6), linePaint);
+    }
+    if (!isLast) {
+      canvas.drawLine(Offset(cx, nodeY + 6), Offset(cx, size.height), linePaint);
+    }
+
+    // Small horizontal tick connecting rail node to the card
+    canvas.drawLine(
+      Offset(cx + 5, nodeY),
+      Offset(size.width, nodeY),
+      linePaint,
+    );
+
+    if (isDone) {
+      canvas.drawCircle(
+        Offset(cx, nodeY),
+        5.5,
+        Paint()..color = dotColor,
+      );
+      canvas.drawCircle(
+        Offset(cx, nodeY),
+        5.5,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
+    } else {
+      canvas.drawCircle(
+        Offset(cx, nodeY),
+        5.2,
+        Paint()..color = Colors.white,
+      );
+      canvas.drawCircle(
+        Offset(cx, nodeY),
+        5.2,
+        Paint()
+          ..color = dotColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FlowRailPainter oldDelegate) {
+    return oldDelegate.isFirst != isFirst ||
+        oldDelegate.isLast != isLast ||
+        oldDelegate.isDone != isDone ||
+        oldDelegate.lineColor != lineColor ||
+        oldDelegate.dotColor != dotColor;
+  }
+}
+
+class _PlusMediaActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color backgroundColor;
+  final Color foregroundColor;
+  final bool disabled;
+  final bool compact;
+  final VoidCallback? onPressed;
+
+  const _PlusMediaActionButton({
+    required this.icon,
+    required this.label,
+    required this.backgroundColor,
+    required this.foregroundColor,
+    required this.disabled,
+    this.compact = false,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = disabled ? Colors.grey.shade500 : backgroundColor;
+    final vPad = compact ? 9.0 : 12.0;
+    final iconSize = compact ? 22.0 : 25.0;
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(11),
+      elevation: disabled ? 0 : 2,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(11),
+        onTap: onPressed,
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: vPad),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: Colors.white.withAlpha(190),
+              width: 1.2,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: iconSize + 9,
+                height: iconSize + 6,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Icon(icon, size: iconSize, color: foregroundColor),
+                    ),
+                    Positioned(
+                      right: 0,
+                      top: -1,
+                      child: Container(
+                        width: 16,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: bg, width: 1.4),
+                        ),
+                        child: Icon(
+                          Icons.add_rounded,
+                          size: 12,
+                          color: bg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 12.5 : 13,
+                    fontWeight: FontWeight.w900,
+                    color: foregroundColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 
 class _ReferencePhotoCard extends StatelessWidget {
   final String title;
@@ -1896,16 +2438,38 @@ class _ReferencePhotoCard extends StatelessWidget {
         imagePath!.isNotEmpty &&
         File(imagePath!).existsSync();
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF2E372B) : const Color(0xFFE9EEE7);
+    final cardBg = isDark ? const Color(0xFF2D3629) : const Color(0xFFF6F8F4);
     final borderCol =
-        isDark ? const Color(0xFF424F3E) : const Color(0xFF8A9B83);
+        isDark ? const Color(0xFF7D9277) : const Color(0xFF3E503A);
+    final titleColor = !hasImg
+        ? Colors.white
+        : (isDark ? const Color(0xFFF3F7F1) : const Color(0xFF121A11));
+    final subtitleColor = !hasImg
+        ? const Color(0xFFF3F4F6)
+        : (isDark ? const Color(0xFFD2DDD0) : const Color(0xFF2E3C2B));
 
     return Container(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: cardBg,
+        color: hasImg ? cardBg : const Color(0xFF1E1B16),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderCol),
+        border: Border.all(
+          color: hasImg
+              ? borderCol
+              : (isDark ? const Color(0xFF94A88F) : const Color(0xFF2E382B)),
+          width: 1.35,
+        ),
+        image: !hasImg
+            ? DecorationImage(
+                image: const AssetImage('assets/ref_camera_sony.png'),
+                fit: BoxFit.cover,
+                alignment: Alignment.center,
+                colorFilter: ColorFilter.mode(
+                  Colors.black.withAlpha(isDark ? 128 : 108),
+                  BlendMode.srcATop,
+                ),
+              )
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1921,9 +2485,18 @@ class _ReferencePhotoCard extends StatelessWidget {
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                        color: titleColor,
+                        shadows: !hasImg
+                            ? const [
+                                Shadow(color: Colors.black, blurRadius: 5),
+                              ]
+                            : null,
+                      ),
                     ),
+                    const SizedBox(height: 1),
                     if (hasImg && pinCoordsText != null)
                       Text(
                         hasBurnedPin
@@ -1932,14 +2505,26 @@ class _ReferencePhotoCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11,
                           fontWeight:
-                              hasBurnedPin ? FontWeight.w500 : FontWeight.w700,
+                              hasBurnedPin ? FontWeight.w700 : FontWeight.w800,
                           color: hasBurnedPin
-                              ? (isDark
-                                  ? const Color(0xFFACB9A6)
-                                  : const Color(0xFF4B5D47))
-                              : const Color(0xFFEA580C),
+                              ? subtitleColor
+                              : const Color(0xFFC2410C),
+                        ),
+                      )
+                    else if (!hasImg)
+                      Text(
+                        'Scatta con reticolo di riferimento o carica da file',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: subtitleColor,
+                          shadows: const [
+                            Shadow(color: Colors.black, blurRadius: 5),
+                          ],
                         ),
                       ),
                   ],
@@ -1959,57 +2544,63 @@ class _ReferencePhotoCard extends StatelessWidget {
                             hasBurnedPin ? 'Sposta pin' : 'Metti pin',
                       ),
                       borderRadius: BorderRadius.circular(8),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: 60,
-                          height: 44,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.file(File(imagePath!), fit: BoxFit.cover),
-                              if (canEdit)
-                                Align(
-                                  alignment: Alignment.bottomCenter,
-                                  child: Container(
-                                    width: double.infinity,
-                                    color: hasBurnedPin
-                                        ? Colors.black.withAlpha(170)
-                                        : const Color(0xFFEA580C)
-                                            .withAlpha(220),
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 1.5),
-                                    child: Text(
-                                      hasBurnedPin ? 'Pin' : 'Metti pin',
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 8.5,
-                                        fontWeight: FontWeight.w700,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: borderCol, width: 1.2),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6.8),
+                          child: SizedBox(
+                            width: 64,
+                            height: 46,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.file(File(imagePath!), fit: BoxFit.cover),
+                                if (canEdit)
+                                  Align(
+                                    alignment: Alignment.bottomCenter,
+                                    child: Container(
+                                      width: double.infinity,
+                                      color: hasBurnedPin
+                                          ? Colors.black.withAlpha(190)
+                                          : const Color(0xFFEA580C)
+                                              .withAlpha(235),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 1.5),
+                                      child: Text(
+                                        hasBurnedPin ? 'Pin' : 'Metti pin',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
                     if (!disabled)
                       Positioned(
-                        right: -4,
-                        top: -4,
+                        right: -5,
+                        top: -5,
                         child: InkWell(
                           onTap: onRemove,
                           child: Container(
-                            width: 17,
-                            height: 17,
+                            width: 19,
+                            height: 19,
                             decoration: const BoxDecoration(
                               color: Color(0xFFDC2626),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(Icons.close,
-                                size: 11, color: Colors.white),
+                                size: 12, color: Colors.white),
                           ),
                         ),
                       ),
@@ -2023,7 +2614,7 @@ class _ReferencePhotoCard extends StatelessWidget {
                           ? Colors.black87
                           : const Color(0xFFEA580C),
                       foregroundColor: Colors.white,
-                      minimumSize: const Size(36, 36),
+                      minimumSize: const Size(38, 38),
                     ),
                     onPressed: onEdit,
                     tooltip: hasBurnedPin
@@ -2031,63 +2622,63 @@ class _ReferencePhotoCard extends StatelessWidget {
                         : 'Metti reticolo sulla foto',
                     icon: Icon(
                       hasBurnedPin ? Icons.open_with : Icons.gps_fixed,
-                      size: 17,
+                      size: 18,
                     ),
                   ),
                 ],
               ],
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
+          const SizedBox(height: 10),
+          Row(
             children: [
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: photoSource == PhotoSource.camera
-                      ? const Color(0xFFEA580C)
-                      : const Color(0xFF4B5D47),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  minimumSize: Size.zero,
-                  visualDensity: VisualDensity.compact,
+              Expanded(
+                child: _PlusMediaActionButton(
+                  icon: Icons.camera_alt_rounded,
+                  label: 'Fotocamera',
+                  backgroundColor: const Color(0xFFEA580C),
+                  foregroundColor: Colors.white,
+                  disabled: disabled,
+                  compact: hasImg,
+                  onPressed: disabled ? null : onCaptureCamera,
                 ),
-                onPressed: disabled ? null : onCaptureCamera,
-                icon: const Icon(Icons.gps_fixed, size: 15),
-                label: const Text('Scatta con reticolo',
-                    style: TextStyle(fontSize: 11.5)),
               ),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: photoSource == PhotoSource.gallery
-                      ? const Color(0xFFEA580C).withAlpha(24)
-                      : null,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  minimumSize: Size.zero,
-                  visualDensity: VisualDensity.compact,
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PlusMediaActionButton(
+                  icon: Icons.photo_library_rounded,
+                  label: 'Galleria',
+                  backgroundColor: hasImg
+                      ? (isDark
+                          ? const Color(0xFF3E5B3A)
+                          : const Color(0xFF1F2A1D))
+                      : const Color(0xFF15803D),
+                  foregroundColor: Colors.white,
+                  disabled: disabled,
+                  compact: hasImg,
+                  onPressed: disabled ? null : onPickGallery,
                 ),
-                onPressed: disabled ? null : onPickGallery,
-                icon: const Icon(Icons.photo_library_outlined, size: 15),
-                label: const Text('Galleria',
-                    style: TextStyle(fontSize: 11.5)),
               ),
-              if (hasImg && canEdit && !hasBurnedPin)
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 8),
-                    minimumSize: Size.zero,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  onPressed: onEdit,
-                  icon: const Icon(Icons.gps_fixed, size: 15),
-                  label: const Text('Metti pin',
-                      style: TextStyle(fontSize: 11.5)),
-                ),
             ],
           ),
+          if (hasImg && canEdit && !hasBurnedPin) ...[
+            const SizedBox(height: 6),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFFED7AA),
+                foregroundColor: const Color(0xFF7C2D12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                minimumSize: const Size.fromHeight(36),
+              ),
+              onPressed: onEdit,
+              icon: const Icon(Icons.gps_fixed, size: 15),
+              label: const Text(
+                'Metti reticolo sulla foto',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
         ],
       ),
     );

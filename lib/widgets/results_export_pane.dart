@@ -1630,7 +1630,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                             children: [
                               const Expanded(
                                 child: Text(
-                                  '1. Foto dello schermo',
+                                  'Foto dello schermo',
                                   style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w700),
@@ -1658,7 +1658,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                   onTap: () => showPhotoPreviewModal(
                                     ctx,
                                     imagePath: screenImgPath!,
-                                    title: '1. Foto schermo DISTO',
+                                    title: 'Foto schermo DISTO',
                                   ),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
@@ -1754,7 +1754,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                     TextField(
                       controller: fromCtrl,
                       decoration: const InputDecoration(
-                        labelText: '2. Misura da punto',
+                        labelText: 'Misura da punto',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -1763,7 +1763,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                     TextField(
                       controller: toCtrl,
                       decoration: const InputDecoration(
-                        labelText: '3. A punto',
+                        labelText: 'A punto',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -1773,7 +1773,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       controller: notesCtrl,
                       maxLines: 2,
                       decoration: const InputDecoration(
-                        labelText: '4. Note',
+                        labelText: 'Note',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -1863,7 +1863,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    // 5. Rif. DA
+                    // Rif. DA
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
@@ -1874,7 +1874,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            '5. Rif. DA',
+                            'Rif. DA',
                             style: TextStyle(
                                 fontSize: 11.5, fontWeight: FontWeight.w700),
                           ),
@@ -1902,7 +1902,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                   onTap: () => showPhotoPreviewModal(
                                     ctx,
                                     imagePath: refDaImgPath!,
-                                    title: '5. Rif. DA',
+                                    title: 'Rif. DA',
                                   ),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
@@ -1968,7 +1968,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    // 6. Rif. A
+                    // Rif. A
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
@@ -1979,7 +1979,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            '6. Rif. A',
+                            'Rif. A',
                             style: TextStyle(
                                 fontSize: 11.5, fontWeight: FontWeight.w700),
                           ),
@@ -2007,7 +2007,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                   onTap: () => showPhotoPreviewModal(
                                     ctx,
                                     imagePath: refAImgPath!,
-                                    title: '6. Rif. A',
+                                    title: 'Rif. A',
                                   ),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
@@ -3141,13 +3141,13 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                         columnSpacing: 14,
                         columns: const [
                           DataColumn(label: Text('#')),
-                          DataColumn(label: Text('1. Schermo')),
-                          DataColumn(label: Text('2. Da punto')),
-                          DataColumn(label: Text('3. A punto')),
-                          DataColumn(label: Text('4. Note')),
+                          DataColumn(label: Text('Schermo')),
+                          DataColumn(label: Text('Da punto')),
+                          DataColumn(label: Text('A punto')),
+                          DataColumn(label: Text('Note')),
                           DataColumn(label: Text('Plan.')),
-                          DataColumn(label: Text('5. Rif. DA')),
-                          DataColumn(label: Text('6. Rif. A')),
+                          DataColumn(label: Text('Rif. DA')),
+                          DataColumn(label: Text('Rif. A')),
                           DataColumn(label: Text('Azioni')),
                         ],
                         rows:
@@ -3237,7 +3237,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                         onTap: () => showPhotoPreviewModal(
                                           context,
                                           imagePath: pt.refDaImgPath!,
-                                          title: '5. Rif. DA #${idx + 1}',
+                                          title: 'Rif. DA #${idx + 1}',
                                           onEditPin: isClosed
                                               ? null
                                               : () => _editPointRefMarker(
@@ -3281,7 +3281,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                         onTap: () => showPhotoPreviewModal(
                                           context,
                                           imagePath: pt.refAImgPath!,
-                                          title: '6. Rif. A #${idx + 1}',
+                                          title: 'Rif. A #${idx + 1}',
                                           onEditPin: isClosed
                                               ? null
                                               : () => _editPointRefMarker(

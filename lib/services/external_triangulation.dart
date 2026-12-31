@@ -171,6 +171,9 @@ class TriangulatedPointResult {
   final int sideSign;
   final double? rmsErrorMm;
   final double? maxErrorMm;
+  final double? minAngleGon;
+  final double? maxAngleGon;
+  final String? angleWarning;
 
   const TriangulatedPointResult({
     required this.label,
@@ -184,6 +187,9 @@ class TriangulatedPointResult {
     required this.sideSign,
     this.rmsErrorMm,
     this.maxErrorMm,
+    this.minAngleGon,
+    this.maxAngleGon,
+    this.angleWarning,
   });
 
   bool get isSolved => x != null && y != null && x!.isFinite && y!.isFinite;
@@ -1087,6 +1093,51 @@ ExternalTriangulationResult solveExternalTriangulation(
     final obsCount = collectAllSolvedObs(pLabel).length;
     final isRedundant = obsCount >= 3;
     final rms = targetRms[pNorm];
+
+    // Non-blocking geometry check: intersection angle in gon between linked solved stations
+    final linkedSolvedCaps = <SolvedCaposaldo>[];
+    for (final l in links) {
+      final capNorm = normalizeTriangulationLabel(l.caposaldoLabel);
+      for (final cap in solvedCapisaldi) {
+        if (cap.isSolved && normalizeTriangulationLabel(cap.label) == capNorm) {
+          linkedSolvedCaps.add(cap);
+          break;
+        }
+      }
+    }
+    double? minAngleGon;
+    double? maxAngleGon;
+    String? angleWarning;
+    for (int i = 0; i < linkedSolvedCaps.length; i++) {
+      for (int j = i + 1; j < linkedSolvedCaps.length; j++) {
+        final c1 = linkedSolvedCaps[i];
+        final c2 = linkedSolvedCaps[j];
+        final v1x = c1.x! - solvedPos.x;
+        final v1y = c1.y! - solvedPos.y;
+        final v2x = c2.x! - solvedPos.x;
+        final v2y = c2.y! - solvedPos.y;
+        final len1 = math.sqrt(v1x * v1x + v1y * v1y);
+        final len2 = math.sqrt(v2x * v2x + v2y * v2y);
+        if (len1 < 1e-6 || len2 < 1e-6) continue;
+        final rawCos = (v1x * v2x + v1y * v2y) / (len1 * len2);
+        final double cosA = rawCos < -1.0 ? -1.0 : (rawCos > 1.0 ? 1.0 : rawCos);
+        final angleGon = math.acos(cosA) * 200.0 / math.pi;
+        if (minAngleGon == null || angleGon < minAngleGon) {
+          minAngleGon = angleGon;
+        }
+        if (maxAngleGon == null || angleGon > maxAngleGon) {
+          maxAngleGon = angleGon;
+        }
+        if (angleWarning == null && angleGon < 30.0) {
+          angleWarning =
+              'Angolo acuto ${angleGon.toStringAsFixed(1)} gon (${c1.label}–$pLabel–${c2.label} < 30 gon): solo segnalazione.';
+        } else if (angleWarning == null && angleGon > 120.0) {
+          angleWarning =
+              'Angolo aperto ${angleGon.toStringAsFixed(1)} gon (${c1.label}–$pLabel–${c2.label} > 120 gon): solo segnalazione.';
+        }
+      }
+    }
+
     pointResults.add(TriangulatedPointResult(
       label: pLabel,
       associatedCapisaldi: assocCaps,
@@ -1103,6 +1154,9 @@ ExternalTriangulationResult solveExternalTriangulation(
       sideSign: sideSign,
       rmsErrorMm: rms,
       maxErrorMm: targetMax[pNorm],
+      minAngleGon: minAngleGon,
+      maxAngleGon: maxAngleGon,
+      angleWarning: angleWarning,
     ));
   }
 
