@@ -117,6 +117,7 @@ void main() {
       const wall = InternalWall(
         id: 'w1',
         code: 'L1',
+        label: 'Parete L1',
         totalLengthM: '4.500',
         thicknessM: '0.30',
         endThicknessM: '0.52',
@@ -162,6 +163,7 @@ void main() {
       const wall = InternalWall(
         id: 'w_sync',
         code: 'L1',
+        label: 'Parete L1',
         totalLengthM: '4.500',
         segments: [
           WallSegment(
@@ -301,6 +303,7 @@ void main() {
       final wall = InternalWall(
         id: 'w_det',
         code: 'L2',
+        label: 'Parete L2',
         totalLengthM: '3.200',
         openings: [restored],
       );
