@@ -30,13 +30,24 @@ List<String> parseAssociatedPointTokens(String raw) {
   return result;
 }
 
+bool isNumericPointLabel(String raw) {
+  return RegExp(r'^\d+([.,]\d+)?$').hasMatch(raw.trim());
+}
+
 int _compareNaturalLabels(String a, String b) {
-  final na = double.tryParse(a.replaceAll(',', '.'));
-  final nb = double.tryParse(b.replaceAll(',', '.'));
+  final na = double.tryParse(a.trim().replaceAll(',', '.'));
+  final nb = double.tryParse(b.trim().replaceAll(',', '.'));
   if (na != null && nb != null) return na.compareTo(nb);
   if (na != null) return -1;
   if (nb != null) return 1;
   return a.toUpperCase().compareTo(b.toUpperCase());
+}
+
+int _compareChipLabels(String a, String b) {
+  final aNum = isNumericPointLabel(a);
+  final bNum = isNumericPointLabel(b);
+  if (aNum != bNum) return aNum ? 1 : -1;
+  return _compareNaturalLabels(a, b);
 }
 
 enum CaposaldoSolveStatus {
@@ -102,6 +113,52 @@ class TriangulationLink {
   });
 }
 
+class MeasuredDistanceRecord {
+  final String code;
+  final String fromLabel;
+  final String toLabel;
+  final double distanceM;
+  final bool isManual;
+  final bool fromIsStation;
+  final bool toIsStation;
+  final String notes;
+
+  const MeasuredDistanceRecord({
+    required this.code,
+    required this.fromLabel,
+    required this.toLabel,
+    required this.distanceM,
+    required this.isManual,
+    required this.fromIsStation,
+    required this.toIsStation,
+    required this.notes,
+  });
+
+  String get categoryLabel {
+    if (fromIsStation && toIsStation) return 'Base stazioni';
+    if (fromIsStation || toIsStation) return 'Stazione → Punto';
+    return 'Tra punti';
+  }
+}
+
+class DerivedTargetDistance {
+  final String fromLabel;
+  final String toLabel;
+  final double distanceM;
+  final double? directMeasuredM;
+  final double? deltaMm;
+  final bool isClosingEdge;
+
+  const DerivedTargetDistance({
+    required this.fromLabel,
+    required this.toLabel,
+    required this.distanceM,
+    this.directMeasuredM,
+    this.deltaMm,
+    this.isClosingEdge = false,
+  });
+}
+
 class TriangulatedPointResult {
   final String label;
   final List<String> associatedCapisaldi;
@@ -137,6 +194,7 @@ class ExternalTriangulationResult {
   final List<TriangulationLink> baselineLinks;
   final List<String> missingBaselinePairs;
   final List<TriangulatedPointResult> points;
+  final List<DerivedTargetDistance> derivedDistances;
   final int okPointsCount;
   final int missingPointsCount;
   final int impossiblePointsCount;
@@ -146,6 +204,7 @@ class ExternalTriangulationResult {
     required this.baselineLinks,
     required this.missingBaselinePairs,
     required this.points,
+    required this.derivedDistances,
     required this.okPointsCount,
     required this.missingPointsCount,
     required this.impossiblePointsCount,
@@ -327,11 +386,99 @@ class ExternalTriangulationResult {
   );
 }
 
+/// Extracts all unique normalized point labels present in SurveyPoints.
+/// Alphabetic labels (e.g. A, B, C, D) appear before numeric targets (100, 200, 300).
+List<String> extractUniqueSurveyLabels(List<SurveyPoint> surveyPoints) {
+  final displayByNorm = <String, String>{};
+  void addRaw(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final norm = normalizeTriangulationLabel(trimmed);
+    displayByNorm.putIfAbsent(norm, () => trimmed.toUpperCase());
+  }
+
+  for (final pt in surveyPoints) {
+    addRaw(pt.fromPoint);
+    addRaw(pt.toPoint);
+  }
+  final labels = displayByNorm.values.toList();
+  labels.sort(_compareChipLabels);
+  return labels;
+}
+
+/// Lists all measured distances from SurveyPoints plus manual distances configured in Triangolazioni.
+List<MeasuredDistanceRecord> extractAllMeasuredDistances(
+  ExternalTriangulationConfig config,
+  List<SurveyPoint> surveyPoints,
+) {
+  final stationNorms = config.capisaldi
+      .map((c) => normalizeTriangulationLabel(c.label))
+      .where((s) => s.isNotEmpty)
+      .toSet();
+  final capLabelByNorm = <String, String>{
+    for (final c in config.capisaldi)
+      if (c.label.trim().isNotEmpty)
+        normalizeTriangulationLabel(c.label): c.label.trim().toUpperCase(),
+  };
+
+  final records = <MeasuredDistanceRecord>[];
+  final seenSurveyPairs = <String>{};
+
+  for (int i = 0; i < surveyPoints.length; i++) {
+    final pt = surveyPoints[i];
+    final d = parseNumericMeasureM(pt.measure);
+    if (d == null || d <= 0) continue;
+    final fp = pt.fromPoint.trim();
+    final tp = pt.toPoint.trim();
+    if (fp.isEmpty || tp.isEmpty) continue;
+    final nfp = normalizeTriangulationLabel(fp);
+    final ntp = normalizeTriangulationLabel(tp);
+    if (nfp == ntp) continue;
+    seenSurveyPairs.add(makePairKey(nfp, ntp));
+    records.add(MeasuredDistanceRecord(
+      code: 'P${i + 1}',
+      fromLabel: fp.toUpperCase(),
+      toLabel: tp.toUpperCase(),
+      distanceM: d,
+      isManual: false,
+      fromIsStation: stationNorms.contains(nfp),
+      toIsStation: stationNorms.contains(ntp),
+      notes: pt.notes.trim(),
+    ));
+  }
+
+  int manualIdx = 1;
+  config.manualDistancesM.forEach((pairKey, rawVal) {
+    final d = parseNumericMeasureM(rawVal);
+    if (d == null || d <= 0) return;
+    final parts = pairKey.split('|');
+    if (parts.length != 2) return;
+    final a = parts[0];
+    final b = parts[1];
+    final dispA = capLabelByNorm[a] ?? a;
+    final dispB = capLabelByNorm[b] ?? b;
+    records.add(MeasuredDistanceRecord(
+      code: 'M$manualIdx',
+      fromLabel: dispA,
+      toLabel: dispB,
+      distanceM: d,
+      isManual: true,
+      fromIsStation: stationNorms.contains(a),
+      toIsStation: stationNorms.contains(b),
+      notes: seenSurveyPairs.contains(pairKey) ? 'Sovrascritta manualmente' : 'Inserita manualmente',
+    ));
+    manualIdx++;
+  });
+
+  return records;
+}
+
 /// Auto-detects capisaldi labels & associated points from existing SurveyPoints.
 ExternalTriangulationConfig detectTriangulationFromSurveyPoints(
   ExternalTriangulationConfig current,
-  List<SurveyPoint> surveyPoints,
-) {
+  List<SurveyPoint> surveyPoints, {
+  bool replaceAssociations = false,
+}) {
   final effective = current.withCount(current.capisaldiCount);
   final capNorms = effective.capisaldi
       .map((c) => normalizeTriangulationLabel(c.label))
@@ -352,7 +499,7 @@ ExternalTriangulationConfig detectTriangulationFromSurveyPoints(
     final fIsCap = capNorms.contains(nfp);
     final tIsCap = capNorms.contains(ntp);
     if (fIsCap && tIsCap) {
-      // Baseline between two capisaldi, keep out of target point column
+      // Baseline between two stations, keep out of target point column
       continue;
     }
     if (fIsCap) {
@@ -371,7 +518,9 @@ ExternalTriangulationConfig detectTriangulationFromSurveyPoints(
   final nextCaps = effective.capisaldi.map((c) {
     final key = normalizeTriangulationLabel(c.label);
     final detected = assocByCap[key] ?? const [];
-    final existingTokens = parseAssociatedPointTokens(c.associatedPointsText);
+    final existingTokens = replaceAssociations
+        ? const <String>[]
+        : parseAssociatedPointTokens(c.associatedPointsText);
     final merged = <String>[...existingTokens];
     for (final tok in detected) {
       if (!merged.any((e) =>
@@ -386,7 +535,122 @@ ExternalTriangulationConfig detectTriangulationFromSurveyPoints(
   return effective.copyWith(capisaldi: nextCaps);
 }
 
-/// Computes the complete triangulation network (capisaldi + target points + verification).
+/// Infers an initial station configuration from SurveyPoints (used when project.externalTriangulation == null).
+ExternalTriangulationConfig autoInferExternalTriangulationConfig(
+  List<SurveyPoint> surveyPoints,
+) {
+  final allLabels = extractUniqueSurveyLabels(surveyPoints);
+  final nonNumeric = allLabels.where((l) => !isNumericPointLabel(l)).toList();
+  final chosen = nonNumeric.length >= 2
+      ? nonNumeric.take(12).toList()
+      : (allLabels.length >= 2
+          ? allLabels.take(2).toList()
+          : const ['A', 'B']);
+  final caps = List.generate(
+    chosen.length,
+    (i) => ExternalCaposaldo(
+      id: 'cap_${chosen[i]}_$i',
+      label: chosen[i].toUpperCase(),
+    ),
+  );
+  final base = ExternalTriangulationConfig(
+    capisaldiCount: caps.length.clamp(2, 12),
+    capisaldi: caps,
+  );
+  return detectTriangulationFromSurveyPoints(
+    base,
+    surveyPoints,
+    replaceAssociations: true,
+  );
+}
+
+/// Toggles a station label on/off from the fast 1-tap station chips and refreshes associated targets.
+ExternalTriangulationConfig? toggleStationInConfig(
+  ExternalTriangulationConfig current,
+  String rawLabel,
+  List<SurveyPoint> surveyPoints,
+) {
+  final norm = normalizeTriangulationLabel(rawLabel);
+  if (norm.isEmpty) return null;
+
+  final existing = current.capisaldi;
+  final existingIdx = existing.indexWhere(
+    (c) => normalizeTriangulationLabel(c.label) == norm,
+  );
+
+  final nextList = <ExternalCaposaldo>[...existing];
+  if (existingIdx >= 0) {
+    if (nextList.length <= 2) {
+      return null;
+    }
+    nextList.removeAt(existingIdx);
+  } else {
+    if (nextList.length >= 12) return null;
+    nextList.add(ExternalCaposaldo(
+      id: 'cap_${norm}_${nextList.length}',
+      label: rawLabel.trim().toUpperCase(),
+    ));
+  }
+
+  nextList.sort((a, b) => _compareChipLabels(a.label, b.label));
+  final nextCfg = current.copyWith(
+    capisaldiCount: nextList.length.clamp(2, 12),
+    capisaldi: nextList,
+  );
+  return detectTriangulationFromSurveyPoints(
+    nextCfg,
+    surveyPoints,
+    replaceAssociations: true,
+  );
+}
+
+/// Applies an explicit list of station labels (e.g. ['A', 'B', 'C', 'D']).
+ExternalTriangulationConfig applySelectedStationsConfig(
+  ExternalTriangulationConfig current,
+  List<String> stationLabels,
+  List<SurveyPoint> surveyPoints,
+) {
+  final byNorm = <String, ExternalCaposaldo>{
+    for (final c in current.capisaldi)
+      normalizeTriangulationLabel(c.label): c,
+  };
+  final uniqueNorms = <String>{};
+  final nextList = <ExternalCaposaldo>[];
+  for (final raw in stationLabels) {
+    final norm = normalizeTriangulationLabel(raw);
+    if (norm.isEmpty || !uniqueNorms.add(norm)) continue;
+    final prev = byNorm[norm];
+    nextList.add(prev ??
+        ExternalCaposaldo(
+          id: 'cap_${norm}_${nextList.length}',
+          label: raw.trim().toUpperCase(),
+        ));
+    if (nextList.length >= 12) break;
+  }
+  while (nextList.length < 2) {
+    final idx = nextList.length;
+    final lbl = idx < ExternalTriangulationConfig.defaultLabels.length
+        ? ExternalTriangulationConfig.defaultLabels[idx]
+        : 'S${idx + 1}';
+    if (!uniqueNorms.contains(lbl)) {
+      uniqueNorms.add(lbl);
+      nextList.add(ExternalCaposaldo(id: 'cap_${lbl}_$idx', label: lbl));
+    } else {
+      break;
+    }
+  }
+  final nextCfg = current.copyWith(
+    capisaldiCount: nextList.length.clamp(2, 12),
+    capisaldi: nextList,
+  );
+  return detectTriangulationFromSurveyPoints(
+    nextCfg,
+    surveyPoints,
+    replaceAssociations: true,
+  );
+}
+
+/// Computes the complete triangulation network (stations + target points + verification + derived distances).
 ExternalTriangulationResult solveExternalTriangulation(
   ExternalTriangulationConfig rawConfig,
   List<SurveyPoint> surveyPoints,
@@ -400,9 +664,11 @@ ExternalTriangulationResult solveExternalTriangulation(
       if (raw.isNotEmpty) return raw.toUpperCase();
       return i < ExternalTriangulationConfig.defaultLabels.length
           ? ExternalTriangulationConfig.defaultLabels[i]
-          : 'C${i + 1}';
+          : 'S${i + 1}';
     },
   );
+  final capNorms = effectiveLabels.map(normalizeTriangulationLabel).toList();
+  final capNormSet = capNorms.toSet();
 
   // Build averaged distance map from SurveyPoints
   final surveyDistSums = <String, double>{};
@@ -432,18 +698,8 @@ ExternalTriangulationResult solveExternalTriangulation(
     return null;
   }
 
-  final capCoords = List<Point2D?>.filled(caps.length, null);
-  final capStatuses = List<CaposaldoSolveStatus>.filled(
-    caps.length,
-    CaposaldoSolveStatus.missingReferences,
-  );
-  final capNotes = List<String>.filled(caps.length, '');
-  final capRms = List<double?>.filled(caps.length, null);
-
+  // Record all baseline links present between configured stations
   final baselineLinks = <TriangulationLink>[];
-  final missingBaselinePairs = <String>[];
-
-  // Record all baseline links present between capisaldi
   for (int i = 0; i < caps.length; i++) {
     for (int j = i + 1; j < caps.length; j++) {
       final d = getDist(effectiveLabels[i], effectiveLabels[j]);
@@ -458,67 +714,201 @@ ExternalTriangulationResult solveExternalTriangulation(
     }
   }
 
-  // Caposaldo 0 (A)
-  if (caps.isNotEmpty) {
-    final c0 = caps[0];
-    if (c0.manualX != null && c0.manualY != null) {
-      capCoords[0] = Point2D(c0.manualX!, c0.manualY!);
-      capStatuses[0] = CaposaldoSolveStatus.manualOverride;
-      capNotes[0] = 'Coordinate manuali';
-    } else {
-      capCoords[0] = const Point2D(0.0, 0.0);
-      capStatuses[0] = CaposaldoSolveStatus.anchorOrigin;
-      capNotes[0] = 'Origine (0, 0)';
+  // Collect all target point labels (from associatedPoints column AND SurveyPoints referencing stations)
+  final pointDisplayByNorm = <String, String>{};
+  final associatedCapsByNorm = <String, List<String>>{};
+
+  void ensureTarget(String rawLabel) {
+    final norm = normalizeTriangulationLabel(rawLabel);
+    if (norm.isEmpty || capNormSet.contains(norm)) return;
+    pointDisplayByNorm.putIfAbsent(norm, () => rawLabel.trim().toUpperCase());
+    associatedCapsByNorm.putIfAbsent(norm, () => []);
+  }
+
+  for (int i = 0; i < caps.length; i++) {
+    for (final p in parseAssociatedPointTokens(caps[i].associatedPointsText)) {
+      final norm = normalizeTriangulationLabel(p);
+      if (capNormSet.contains(norm)) continue;
+      ensureTarget(p);
+      final list = associatedCapsByNorm[norm]!;
+      if (!list.contains(effectiveLabels[i])) list.add(effectiveLabels[i]);
     }
   }
 
-  // Caposaldo 1 (B)
-  if (caps.length >= 2) {
+  for (final pt in surveyPoints) {
+    final d = parseNumericMeasureM(pt.measure);
+    if (d == null || d <= 0) continue;
+    final nfp = normalizeTriangulationLabel(pt.fromPoint);
+    final ntp = normalizeTriangulationLabel(pt.toPoint);
+    if (capNormSet.contains(nfp) && !capNormSet.contains(ntp) && ntp.isNotEmpty) {
+      ensureTarget(pt.toPoint);
+    } else if (capNormSet.contains(ntp) && !capNormSet.contains(nfp) && nfp.isNotEmpty) {
+      ensureTarget(pt.fromPoint);
+    }
+  }
+
+  // Also include manual distance endpoints involving a configured station or known target
+  config.manualDistancesM.forEach((pairKey, rawVal) {
+    final d = parseNumericMeasureM(rawVal);
+    if (d == null || d <= 0) return;
+    final parts = pairKey.split('|');
+    if (parts.length != 2) return;
+    final n0 = parts[0];
+    final n1 = parts[1];
+    if (capNormSet.contains(n0) && !capNormSet.contains(n1)) {
+      ensureTarget(n1);
+    } else if (capNormSet.contains(n1) && !capNormSet.contains(n0)) {
+      ensureTarget(n0);
+    }
+  });
+
+  final sortedPointNorms = pointDisplayByNorm.keys.toList()
+    ..sort((a, b) => _compareNaturalLabels(
+        pointDisplayByNorm[a]!, pointDisplayByNorm[b]!));
+
+  // Unified node coordinates for both stations and target points
+  final capCoords = List<Point2D?>.filled(caps.length, null);
+  final capStatuses = List<CaposaldoSolveStatus>.filled(
+    caps.length,
+    CaposaldoSolveStatus.missingReferences,
+  );
+  final capNotes = List<String>.filled(caps.length, '');
+  final capRms = List<double?>.filled(caps.length, null);
+
+  final targetCoords = <String, Point2D>{};
+  final targetRms = <String, double?>{};
+  final targetMax = <String, double?>{};
+  final targetImpossible = <String>{};
+
+  // Manual coordinates on stations
+  for (int i = 0; i < caps.length; i++) {
+    final ci = caps[i];
+    if (ci.manualX != null && ci.manualY != null) {
+      capCoords[i] = Point2D(ci.manualX!, ci.manualY!);
+      capStatuses[i] = CaposaldoSolveStatus.manualOverride;
+      capNotes[i] = 'Coordinate manuali';
+    }
+  }
+
+  // Anchor Station 0 (A) at origin if not manually placed
+  if (caps.isNotEmpty && capCoords[0] == null) {
+    capCoords[0] = const Point2D(0.0, 0.0);
+    capStatuses[0] = CaposaldoSolveStatus.anchorOrigin;
+    capNotes[0] = 'Origine (0, 0)';
+  }
+
+  // Anchor a second reference node along +X so the network has orientation
+  final solvedStationCount = capCoords.where((p) => p != null).length;
+  bool usedAltAnchor = false;
+  if (solvedStationCount < 2 && caps.length >= 2) {
     final lbl0 = effectiveLabels[0];
-    final lbl1 = effectiveLabels[1];
-    final c1 = caps[1];
-    if (c1.manualX != null && c1.manualY != null) {
-      capCoords[1] = Point2D(c1.manualX!, c1.manualY!);
-      capStatuses[1] = CaposaldoSolveStatus.manualOverride;
-      capNotes[1] = 'Coordinate manuali';
+    final origin = capCoords[0] ?? const Point2D(0.0, 0.0);
+
+    // 1) Prefer primary baseline A - B
+    final dAB = getDist(lbl0, effectiveLabels[1]);
+    if (dAB != null) {
+      capCoords[1] = Point2D(origin.x + dAB.dist, origin.y);
+      capStatuses[1] = CaposaldoSolveStatus.anchorBaseline;
+      capNotes[1] = 'Base $lbl0-${effectiveLabels[1]} = ${dAB.dist.toStringAsFixed(3)} m';
     } else {
-      final dAB = getDist(lbl0, lbl1);
-      if (dAB != null) {
-        final origin = capCoords[0] ?? const Point2D(0, 0);
-        capCoords[1] = Point2D(origin.x + dAB.dist, origin.y);
-        capStatuses[1] = CaposaldoSolveStatus.anchorBaseline;
-        capNotes[1] = 'Base $lbl0-$lbl1 = ${dAB.dist.toStringAsFixed(3)} m';
-      } else {
-        capStatuses[1] = CaposaldoSolveStatus.missingBaseline;
-        capNotes[1] = 'Manca la distanza base $lbl0-$lbl1';
-        missingBaselinePairs.add('$lbl0-$lbl1');
+      // 2) Try direct distance from A to any other station C, D...
+      int? anchoredStationIdx;
+      for (int i = 2; i < caps.length; i++) {
+        final dAI = getDist(lbl0, effectiveLabels[i]);
+        if (dAI != null) {
+          capCoords[i] = Point2D(origin.x + dAI.dist, origin.y);
+          capStatuses[i] = CaposaldoSolveStatus.anchorBaseline;
+          capNotes[i] = 'Base $lbl0-${effectiveLabels[i]} = ${dAI.dist.toStringAsFixed(3)} m';
+          anchoredStationIdx = i;
+          usedAltAnchor = true;
+          break;
+        }
+      }
+
+      // 3) If no station-to-station distance from A, try anchoring a target point T
+      //    that has a direct target-to-target tie allowing trilateration (e.g. A-100 + 100-200 + A-200)
+      if (anchoredStationIdx == null) {
+        for (final tNorm in sortedPointNorms) {
+          final tLbl = pointDisplayByNorm[tNorm]!;
+          final dAT = getDist(lbl0, tLbl);
+          if (dAT == null) continue;
+          // Check if T connects to another target point T2 that also connects to A
+          final formsTriangle = sortedPointNorms.any((otherNorm) {
+            if (otherNorm == tNorm) return false;
+            final otherLbl = pointDisplayByNorm[otherNorm]!;
+            return getDist(tLbl, otherLbl) != null &&
+                getDist(lbl0, otherLbl) != null;
+          });
+          if (formsTriangle) {
+            targetCoords[tNorm] = Point2D(origin.x + dAT.dist, origin.y);
+            targetRms[tNorm] = 0.0;
+            targetMax[tNorm] = 0.0;
+            usedAltAnchor = true;
+            break;
+          }
+        }
       }
     }
   }
 
-  // Capisaldi 2..4 (C, D, E) solved iteratively
+  // Helper to collect ALL solved neighbor observations for any node label
+  List<({Point2D center, double dist})> collectAllSolvedObs(String nodeLabel) {
+    final norm = normalizeTriangulationLabel(nodeLabel);
+    final obs = <({Point2D center, double dist})>[];
+    for (int j = 0; j < caps.length; j++) {
+      if (capNorms[j] == norm || capCoords[j] == null) continue;
+      final d = getDist(nodeLabel, effectiveLabels[j]);
+      if (d != null) {
+        obs.add((center: capCoords[j]!, dist: d.dist));
+      }
+    }
+    for (final tNorm in sortedPointNorms) {
+      if (tNorm == norm) continue;
+      final tc = targetCoords[tNorm];
+      if (tc == null) continue;
+      final tLbl = pointDisplayByNorm[tNorm]!;
+      final d = getDist(nodeLabel, tLbl);
+      if (d != null) {
+        obs.add((center: tc, dist: d.dist));
+      }
+    }
+    return obs;
+  }
+
+  // Unified iterative propagation across BOTH stations and target points
   bool progress = true;
-  while (progress) {
+  int guard = 0;
+  while (progress && guard < 40) {
     progress = false;
-    for (int i = 2; i < caps.length; i++) {
+    guard++;
+
+    // Try solving target points that have >= 2 solved neighbors
+    for (final pNorm in sortedPointNorms) {
+      if (targetCoords.containsKey(pNorm) || targetImpossible.contains(pNorm)) {
+        continue;
+      }
+      final pLabel = pointDisplayByNorm[pNorm]!;
+      final obs = collectAllSolvedObs(pLabel);
+      if (obs.length >= 2) {
+        final sideSign = config.pointSideSigns[pNorm] ?? 1;
+        final solved = _solvePointFromObs(obs, sideSign);
+        if (solved.impossible || solved.point == null) {
+          targetImpossible.add(pNorm);
+        } else {
+          targetCoords[pNorm] = solved.point!;
+          targetRms[pNorm] = solved.rmsMm;
+          targetMax[pNorm] = solved.maxMm;
+          progress = true;
+        }
+      }
+    }
+
+    // Try solving stations (1..N-1) that have >= 2 solved neighbors (stations or solved targets!)
+    for (int i = 1; i < caps.length; i++) {
       if (capCoords[i] != null) continue;
       final ci = caps[i];
       final lblI = effectiveLabels[i];
-      if (ci.manualX != null && ci.manualY != null) {
-        capCoords[i] = Point2D(ci.manualX!, ci.manualY!);
-        capStatuses[i] = CaposaldoSolveStatus.manualOverride;
-        capNotes[i] = 'Coordinate manuali';
-        progress = true;
-        continue;
-      }
-      final obs = <({Point2D center, double dist})>[];
-      for (int j = 0; j < caps.length; j++) {
-        if (j == i || capCoords[j] == null) continue;
-        final d = getDist(lblI, effectiveLabels[j]);
-        if (d != null) {
-          obs.add((center: capCoords[j]!, dist: d.dist));
-        }
-      }
+      final obs = collectAllSolvedObs(lblI);
       if (obs.length >= 2) {
         final res = _solvePointFromObs(obs, ci.sideSign);
         if (res.point != null) {
@@ -526,24 +916,51 @@ ExternalTriangulationResult solveExternalTriangulation(
           capStatuses[i] = CaposaldoSolveStatus.solved;
           capRms[i] = res.rmsMm;
           capNotes[i] = obs.length == 2
-              ? 'Triangolato da 2 capisaldi'
-              : 'Multilaterato (${obs.length} cap., RMS ${res.rmsMm?.toStringAsFixed(1) ?? "0"} mm)';
+              ? 'Triangolata da 2 riferimenti'
+              : 'Multilaterata (${obs.length} rif., RMS ${res.rmsMm?.toStringAsFixed(1) ?? "0"} mm)';
           progress = true;
         } else {
           capStatuses[i] = CaposaldoSolveStatus.impossibleTriangle;
           capNotes[i] = 'Triangolo impossibile: controlla le distanze di $lblI';
         }
-      } else {
-        capStatuses[i] = CaposaldoSolveStatus.missingReferences;
-        capNotes[i] =
-            'Servono almeno 2 distanze verso capisaldi già posizionati (${obs.length}/2)';
       }
     }
   }
 
+  // Final refinement pass for already-solved targets if extra stations got solved later!
+  for (final pNorm in sortedPointNorms) {
+    if (!targetCoords.containsKey(pNorm)) continue;
+    final pLabel = pointDisplayByNorm[pNorm]!;
+    final obs = collectAllSolvedObs(pLabel);
+    if (obs.length >= 3) {
+      final sideSign = config.pointSideSigns[pNorm] ?? 1;
+      final solved = _solvePointFromObs(obs, sideSign);
+      if (!solved.impossible && solved.point != null) {
+        targetCoords[pNorm] = solved.point!;
+        targetRms[pNorm] = solved.rmsMm;
+        targetMax[pNorm] = solved.maxMm;
+      }
+    }
+  }
+
+  final missingBaselinePairs = <String>[];
+  if (caps.length >= 2 && capCoords[1] == null) {
+    if (capStatuses[1] != CaposaldoSolveStatus.impossibleTriangle) {
+      capStatuses[1] = CaposaldoSolveStatus.missingBaseline;
+      capNotes[1] =
+          'Manca distanza base ${effectiveLabels[0]}-${effectiveLabels[1]} (o lato tra punti es. 100-200)';
+    }
+    if (!usedAltAnchor) {
+      missingBaselinePairs.add('${effectiveLabels[0]}-${effectiveLabels[1]}');
+    }
+  }
   for (int i = 2; i < caps.length; i++) {
     if (capCoords[i] == null &&
-        capStatuses[i] == CaposaldoSolveStatus.missingReferences) {
+        capStatuses[i] != CaposaldoSolveStatus.impossibleTriangle) {
+      capStatuses[i] = CaposaldoSolveStatus.missingReferences;
+      final obsCount = collectAllSolvedObs(effectiveLabels[i]).length;
+      capNotes[i] =
+          'Servono 2 collegamenti a punti/stazioni noti (es. base tra stazioni: $obsCount/2)';
       missingBaselinePairs.add(effectiveLabels[i]);
     }
   }
@@ -565,47 +982,6 @@ ExternalTriangulationResult solveExternalTriangulation(
     );
   });
 
-  final capByNorm = <String, SolvedCaposaldo>{
-    for (final c in solvedCapisaldi) normalizeTriangulationLabel(c.label): c,
-  };
-
-  // Collect all target point labels (from associatedPoints column AND SurveyPoints referencing capisaldi)
-  final pointDisplayByNorm = <String, String>{};
-  final associatedCapsByNorm = <String, List<String>>{};
-
-  void ensureTarget(String rawLabel) {
-    final norm = normalizeTriangulationLabel(rawLabel);
-    if (norm.isEmpty || capByNorm.containsKey(norm)) return;
-    pointDisplayByNorm.putIfAbsent(norm, () => rawLabel.trim().toUpperCase());
-    associatedCapsByNorm.putIfAbsent(norm, () => []);
-  }
-
-  for (final c in solvedCapisaldi) {
-    for (final p in c.associatedPoints) {
-      final norm = normalizeTriangulationLabel(p);
-      if (capByNorm.containsKey(norm)) continue;
-      ensureTarget(p);
-      final list = associatedCapsByNorm[norm]!;
-      if (!list.contains(c.label)) list.add(c.label);
-    }
-  }
-
-  for (final pt in surveyPoints) {
-    final d = parseNumericMeasureM(pt.measure);
-    if (d == null || d <= 0) continue;
-    final nfp = normalizeTriangulationLabel(pt.fromPoint);
-    final ntp = normalizeTriangulationLabel(pt.toPoint);
-    if (capByNorm.containsKey(nfp) && !capByNorm.containsKey(ntp) && ntp.isNotEmpty) {
-      ensureTarget(pt.toPoint);
-    } else if (capByNorm.containsKey(ntp) && !capByNorm.containsKey(nfp) && nfp.isNotEmpty) {
-      ensureTarget(pt.fromPoint);
-    }
-  }
-
-  final sortedPointNorms = pointDisplayByNorm.keys.toList()
-    ..sort((a, b) => _compareNaturalLabels(
-        pointDisplayByNorm[a]!, pointDisplayByNorm[b]!));
-
   final pointResults = <TriangulatedPointResult>[];
   int okCount = 0;
   int missingCount = 0;
@@ -615,7 +991,6 @@ ExternalTriangulationResult solveExternalTriangulation(
     final pLabel = pointDisplayByNorm[pNorm]!;
     final assocCaps = associatedCapsByNorm[pNorm] ?? const [];
     final links = <TriangulationLink>[];
-    final solvedObs = <({Point2D center, double dist})>[];
     final missingFrom = <String>[];
     bool hasUnsolvedCapWithMeasure = false;
 
@@ -628,9 +1003,7 @@ ExternalTriangulationResult solveExternalTriangulation(
           distanceM: d.dist,
           isManual: d.isManual,
         ));
-        if (cap.isSolved) {
-          solvedObs.add((center: Point2D(cap.x!, cap.y!), dist: d.dist));
-        } else {
+        if (!cap.isSolved) {
           hasUnsolvedCapWithMeasure = true;
         }
       } else if (assocCaps.contains(cap.label)) {
@@ -650,7 +1023,7 @@ ExternalTriangulationResult solveExternalTriangulation(
         x: null,
         y: null,
         status: TriangulatedPointStatus.missingMeasures,
-        statusMessage: 'Mancano le misure (0/2 capisaldi)',
+        statusMessage: 'Mancano le misure (0/2 stazioni)',
         sideSign: sideSign,
       ));
       continue;
@@ -668,31 +1041,14 @@ ExternalTriangulationResult solveExternalTriangulation(
         y: null,
         status: TriangulatedPointStatus.needsSecondCaposaldo,
         statusMessage:
-            'Manca 1 misura: rilevato solo da $used (1/2 capisaldi)',
+            'Manca 1 misura: rilevato solo da $used (1/2 stazioni)',
         sideSign: sideSign,
       ));
       continue;
     }
 
-    if (solvedObs.length < 2 && hasUnsolvedCapWithMeasure) {
-      missingCount++;
-      pointResults.add(TriangulatedPointResult(
-        label: pLabel,
-        associatedCapisaldi: assocCaps,
-        links: links,
-        missingFromCapisaldi: missingFrom,
-        x: null,
-        y: null,
-        status: TriangulatedPointStatus.unsolvedCaposaldo,
-        statusMessage:
-            'Mancano coordinate dei capisaldi di riferimento',
-        sideSign: sideSign,
-      ));
-      continue;
-    }
-
-    final solved = _solvePointFromObs(solvedObs, sideSign);
-    if (solved.impossible || solved.point == null) {
+    final solvedPos = targetCoords[pNorm];
+    if (targetImpossible.contains(pNorm)) {
       impossibleCount++;
       pointResults.add(TriangulatedPointResult(
         label: pLabel,
@@ -709,25 +1065,79 @@ ExternalTriangulationResult solveExternalTriangulation(
       continue;
     }
 
+    if (solvedPos == null) {
+      missingCount++;
+      pointResults.add(TriangulatedPointResult(
+        label: pLabel,
+        associatedCapisaldi: assocCaps,
+        links: links,
+        missingFromCapisaldi: missingFrom,
+        x: null,
+        y: null,
+        status: TriangulatedPointStatus.unsolvedCaposaldo,
+        statusMessage: hasUnsolvedCapWithMeasure
+            ? 'Rilevato da ${links.length} stazioni (${links.map((l) => l.caposaldoLabel).join(", ")}), ma manca una distanza base tra stazioni per orientarlo'
+            : 'Mancano coordinate delle stazioni di riferimento',
+        sideSign: sideSign,
+      ));
+      continue;
+    }
+
     okCount++;
-    final isRedundant = solvedObs.length >= 3;
+    final obsCount = collectAllSolvedObs(pLabel).length;
+    final isRedundant = obsCount >= 3;
+    final rms = targetRms[pNorm];
     pointResults.add(TriangulatedPointResult(
       label: pLabel,
       associatedCapisaldi: assocCaps,
       links: links,
       missingFromCapisaldi: missingFrom,
-      x: solved.point!.x,
-      y: solved.point!.y,
+      x: solvedPos.x,
+      y: solvedPos.y,
       status: isRedundant
           ? TriangulatedPointStatus.okRedundant
           : TriangulatedPointStatus.ok,
       statusMessage: isRedundant
-          ? 'OK (${solvedObs.length} cap., RMS ${solved.rmsMm?.toStringAsFixed(1) ?? "0"} mm)'
-          : 'OK (2 capisaldi)',
+          ? 'OK (${links.length} staz., RMS ${rms?.toStringAsFixed(1) ?? "0"} mm)'
+          : 'OK (${links.length} stazioni)',
       sideSign: sideSign,
-      rmsErrorMm: solved.rmsMm,
-      maxErrorMm: solved.maxMm,
+      rmsErrorMm: rms,
+      maxErrorMm: targetMax[pNorm],
     ));
+  }
+
+  // Compute derived point-to-point distances (e.g. 100-200, 200-300, ...)
+  final solvedTargets = pointResults.where((p) => p.isSolved).toList();
+  final derivedDistances = <DerivedTargetDistance>[];
+  if (solvedTargets.length >= 2) {
+    void addDerivedPair(
+      TriangulatedPointResult a,
+      TriangulatedPointResult b, {
+      required bool closing,
+    }) {
+      final d = math.sqrt(
+        math.pow(b.x! - a.x!, 2) + math.pow(b.y! - a.y!, 2),
+      );
+      final direct = getDist(a.label, b.label);
+      final deltaMm = direct != null
+          ? ((d - direct.dist) * 1000.0 * 10.0).round() / 10.0
+          : null;
+      derivedDistances.add(DerivedTargetDistance(
+        fromLabel: a.label,
+        toLabel: b.label,
+        distanceM: d,
+        directMeasuredM: direct?.dist,
+        deltaMm: deltaMm,
+        isClosingEdge: closing,
+      ));
+    }
+
+    for (int i = 0; i < solvedTargets.length - 1; i++) {
+      addDerivedPair(solvedTargets[i], solvedTargets[i + 1], closing: false);
+    }
+    if (solvedTargets.length >= 3) {
+      addDerivedPair(solvedTargets.last, solvedTargets.first, closing: true);
+    }
   }
 
   return ExternalTriangulationResult(
@@ -735,6 +1145,7 @@ ExternalTriangulationResult solveExternalTriangulation(
     baselineLinks: baselineLinks,
     missingBaselinePairs: missingBaselinePairs,
     points: pointResults,
+    derivedDistances: derivedDistances,
     okPointsCount: okCount,
     missingPointsCount: missingCount,
     impossiblePointsCount: impossibleCount,
@@ -751,6 +1162,7 @@ String _dxfCleanText(String raw) {
       .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
       .replaceAll('²', '2')
       .replaceAll('↔', '-')
+      .replaceAll('→', '-')
       .replaceAll('·', '-')
       .replaceAll('°', ' deg')
       .replaceAll('à', "a'")
@@ -763,8 +1175,9 @@ String _dxfCleanText(String raw) {
       .trim();
 }
 
-/// Generates a pure DXF R12 (AC1009) drawing containing solved capisaldi,
-/// triangulated target points, measurement lines, and coordinate labels.
+/// Generates a pure DXF R12 (AC1009) drawing containing solved stations,
+/// triangulated target points, target contour segments (100-200, 200-300...),
+/// measurement rays, and coordinate/distance labels.
 String buildExternalTriangulationDxfString(
   ExternalTriangulationResult result,
   String projectTitle,
@@ -838,8 +1251,12 @@ String buildExternalTriangulationDxfString(
   final capMap = <String, SolvedCaposaldo>{
     for (final c in result.capisaldi) normalizeTriangulationLabel(c.label): c,
   };
+  final targetMap = <String, TriangulatedPointResult>{
+    for (final p in result.points)
+      if (p.isSolved) normalizeTriangulationLabel(p.label): p,
+  };
 
-  // Baseline connections between capisaldi
+  // Baseline connections between stations
   for (final bl in result.baselineLinks) {
     final c1 = capMap[normalizeTriangulationLabel(bl.caposaldoLabel)];
     final c2 = capMap[normalizeTriangulationLabel(bl.targetLabel)];
@@ -854,7 +1271,7 @@ String buildExternalTriangulationDxfString(
     );
   }
 
-  // Measurement lines from capisaldi to solved points
+  // Measurement rays from stations to solved target points
   for (final p in result.points) {
     if (!p.isSolved) continue;
     for (final lk in p.links) {
@@ -865,13 +1282,29 @@ String buildExternalTriangulationDxfString(
         'TESTI_QUOTE',
         (c.x! + p.x!) / 2.0,
         (c.y! + p.y!) / 2.0,
-        '${lk.distanceM.toStringAsFixed(2)}',
+        '${lk.distanceM.toStringAsFixed(3)}',
         txtH * 0.62,
       );
     }
   }
 
-  // Capisaldi triangular markers + labels
+  // Derived target contour lines (100-200, 200-300, ...)
+  for (final dd in result.derivedDistances) {
+    if (dd.isClosingEdge) continue;
+    final p1 = targetMap[normalizeTriangulationLabel(dd.fromLabel)];
+    final p2 = targetMap[normalizeTriangulationLabel(dd.toLabel)];
+    if (p1 == null || p2 == null || !p1.isSolved || !p2.isSolved) continue;
+    pushLine('CONTORNO_PUNTI', p1.x!, p1.y!, p2.x!, p2.y!);
+    pushText(
+      'TESTI_QUOTE',
+      (p1.x! + p2.x!) / 2.0,
+      (p1.y! + p2.y!) / 2.0 + txtH * 0.9,
+      '${dd.fromLabel}-${dd.toLabel}: ${dd.distanceM.toStringAsFixed(3)} m',
+      txtH * 0.82,
+    );
+  }
+
+  // Stations triangular markers + labels
   for (final c in result.capisaldi) {
     if (!c.isSolved) continue;
     final x = c.x!;
@@ -891,7 +1324,7 @@ String buildExternalTriangulationDxfString(
       'TESTI_QUOTE',
       x,
       y + triR + txtH * 0.9,
-      '${c.label} (${x.toStringAsFixed(2)}, ${y.toStringAsFixed(2)})',
+      '${c.label} (${x.toStringAsFixed(3)}, ${y.toStringAsFixed(3)})',
       txtH,
     );
   }
@@ -908,7 +1341,7 @@ String buildExternalTriangulationDxfString(
       'TESTI_QUOTE',
       x,
       y - symR - txtH * 0.85,
-      '${p.label} (${x.toStringAsFixed(2)}, ${y.toStringAsFixed(2)})',
+      '${p.label} (${x.toStringAsFixed(3)}, ${y.toStringAsFixed(3)})',
       txtH * 0.85,
     );
   }
@@ -945,6 +1378,7 @@ String buildExternalTriangulationDxfString(
     ('0', 7),
     ('CAPISALDI', 1),
     ('PUNTI_RILEVATI', 5),
+    ('CONTORNO_PUNTI', 4),
     ('MISURE_TRIANGOLAZIONE', 8),
     ('TESTI_QUOTE', 3),
   ];

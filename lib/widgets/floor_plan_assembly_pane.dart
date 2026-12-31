@@ -151,12 +151,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 
   _FloorRoomGeom _buildRoomGeom(InternalRoom room, RoomPlanPlacement pl) {
     final solved = solveRoomPolygon(room);
-    final thicknesses = room.walls
-        .map((w) =>
-            parseNumericMeasureM(w.thicknessM) ??
-            double.parse(defaultWallThicknessM))
-        .toList();
-    final localFrames = computeOutwardEdgeFrames(solved.vertices, thicknesses);
+    final thickLists = extractRoomWallThicknesses(room);
+    final localFrames = computeOutwardEdgeFrames(
+      solved.vertices,
+      thickLists.startM,
+      wallEndThicknessesM: thickLists.endM,
+    );
     final n = solved.vertices.isEmpty ? 1 : solved.vertices.length;
     final pivot = Point2D(
       solved.vertices.fold<double>(0, (s, p) => s + p.x) / n,
@@ -181,6 +181,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         outerB: _rotatePoint(f.outerB, pivot, trans, cosA, sinA),
         lengthM: f.lengthM,
         thicknessM: f.thicknessM,
+        endThicknessM: f.endThicknessM,
         ux: uR.x,
         uy: uR.y,
         outX: oR.x,
@@ -199,7 +200,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         doorAnchors.add(_DoorAnchor(
           midInner: Point2D(f.innerA.x + f.ux * mid, f.innerA.y + f.uy * mid),
           outVec: Point2D(f.outX, f.outY),
-          wallThicknessM: f.thicknessM,
+          wallThicknessM: f.thicknessAtM(mid),
         ));
       }
     }
@@ -217,12 +218,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 
   ({double width, double height}) _estimateRoomSize(InternalRoom room) {
     final solved = solveRoomPolygon(room);
-    final thicknesses = room.walls
-        .map((w) =>
-            parseNumericMeasureM(w.thicknessM) ??
-            double.parse(defaultWallThicknessM))
-        .toList();
-    final frames = computeOutwardEdgeFrames(solved.vertices, thicknesses);
+    final thickLists = extractRoomWallThicknesses(room);
+    final frames = computeOutwardEdgeFrames(
+      solved.vertices,
+      thickLists.startM,
+      wallEndThicknessesM: thickLists.endM,
+    );
     if (frames.isEmpty) return (width: 4.0, height: 3.5);
     double minX = double.infinity, maxX = double.negativeInfinity;
     double minY = double.infinity, maxY = double.negativeInfinity;
@@ -2517,22 +2518,18 @@ class _FloorPlanPainter extends CustomPainter {
         for (final op in ops) {
           final isDoor = op.kind == OpeningKind.porta;
           final isWin = op.kind == OpeningKind.finestra || op.isPortafinestra;
+          final dA = op.offsetM;
+          final dB = op.offsetM + op.widthM;
           final iA = Point2D(
-            f.innerA.x + f.ux * op.offsetM,
-            f.innerA.y + f.uy * op.offsetM,
+            f.innerA.x + f.ux * dA,
+            f.innerA.y + f.uy * dA,
           );
           final iB = Point2D(
-            f.innerA.x + f.ux * (op.offsetM + op.widthM),
-            f.innerA.y + f.uy * (op.offsetM + op.widthM),
+            f.innerA.x + f.ux * dB,
+            f.innerA.y + f.uy * dB,
           );
-          final oA = Point2D(
-            iA.x + f.outX * f.thicknessM,
-            iA.y + f.outY * f.thicknessM,
-          );
-          final oB = Point2D(
-            iB.x + f.outX * f.thicknessM,
-            iB.y + f.outY * f.thicknessM,
-          );
+          final oA = f.outerPointAtM(dA);
+          final oB = f.outerPointAtM(dB);
           // Slightly bleed the cutout past inner/outer strokes so wall borders break cleanly
           final ciA = Point2D(iA.x + f.inX * bleedM, iA.y + f.inY * bleedM);
           final ciB = Point2D(iB.x + f.inX * bleedM, iB.y + f.inY * bleedM);
@@ -2583,22 +2580,10 @@ class _FloorPlanPainter extends CustomPainter {
               final glassPaint = Paint()
                 ..color = const Color(0xFF0369A1)
                 ..strokeWidth = 1.6;
-              final g1A = Point2D(
-                iA.x + f.outX * f.thicknessM * 0.38,
-                iA.y + f.outY * f.thicknessM * 0.38,
-              );
-              final g1B = Point2D(
-                iB.x + f.outX * f.thicknessM * 0.38,
-                iB.y + f.outY * f.thicknessM * 0.38,
-              );
-              final g2A = Point2D(
-                iA.x + f.outX * f.thicknessM * 0.62,
-                iA.y + f.outY * f.thicknessM * 0.62,
-              );
-              final g2B = Point2D(
-                iB.x + f.outX * f.thicknessM * 0.62,
-                iB.y + f.outY * f.thicknessM * 0.62,
-              );
+              final g1A = f.wallPointAtFraction(dA, 0.38);
+              final g1B = f.wallPointAtFraction(dB, 0.38);
+              final g2A = f.wallPointAtFraction(dA, 0.62);
+              final g2B = f.wallPointAtFraction(dB, 0.62);
               canvas.drawLine(_toPx(g1A), _toPx(g1B), glassPaint);
               canvas.drawLine(_toPx(g2A), _toPx(g2B), glassPaint);
             }

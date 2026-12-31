@@ -58,7 +58,9 @@ Future<void> shareExternalTriangulationDxf(
   List<SurveyPoint> points,
 ) async {
   final cfg = project.externalTriangulation ??
-      ExternalTriangulationConfig.defaults(count: 2);
+      (points.isNotEmpty
+          ? autoInferExternalTriangulationConfig(points)
+          : ExternalTriangulationConfig.defaults(count: 2));
   final tri = solveExternalTriangulation(cfg, points);
   final content = buildExternalTriangulationDxfString(
     tri,
@@ -230,7 +232,8 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
     });
   }
 
-  final triCfg = project.externalTriangulation;
+  final triCfg = project.externalTriangulation ??
+      (points.isNotEmpty ? autoInferExternalTriangulationConfig(points) : null);
   final triRes = triCfg != null
       ? solveExternalTriangulation(triCfg, points)
       : null;
@@ -272,9 +275,9 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
     }).toList(),
     if (triRes != null)
       'triangolazione': {
-        'capisaldi': triRes.capisaldi
+        'stazioni': triRes.capisaldi
             .map((c) => {
-                  'caposaldo': c.label,
+                  'stazione': c.label,
                   'punti_associati': c.associatedPoints,
                   'X_m': c.x != null ? double.parse(c.x!.toStringAsFixed(4)) : null,
                   'Y_m': c.y != null ? double.parse(c.y!.toStringAsFixed(4)) : null,
@@ -287,7 +290,7 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
                   'punto': p.label,
                   'X_m': p.x != null ? double.parse(p.x!.toStringAsFixed(4)) : null,
                   'Y_m': p.y != null ? double.parse(p.y!.toStringAsFixed(4)) : null,
-                  'capisaldi_usati': p.links.map((l) => l.caposaldoLabel).toList(),
+                  'stazioni_usate': p.links.map((l) => l.caposaldoLabel).toList(),
                   'distanze_m': {
                     for (final l in p.links)
                       l.caposaldoLabel: double.parse(l.distanceM.toStringAsFixed(4)),
@@ -295,6 +298,16 @@ String buildProjectJsonString(SurveyProject project, List<SurveyPoint> points) {
                   'errore_rms_mm': p.rmsErrorMm,
                   'stato': p.status.name,
                   'verifica': p.statusMessage,
+                })
+            .toList(),
+        'distanze_ricavate': triRes.derivedDistances
+            .map((d) => {
+                  'da': d.fromLabel,
+                  'a': d.toLabel,
+                  'distanza_m': double.parse(d.distanceM.toStringAsFixed(4)),
+                  'misura_diretta_m': d.directMeasuredM,
+                  'scarto_mm': d.deltaMm,
+                  'chiusura': d.isClosingEdge,
                 })
             .toList(),
       },
@@ -381,9 +394,11 @@ String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
         pos.toParams?.yPct.toStringAsFixed(1) ?? '',
       ].map(esc).join(';'));
     }
-    if (project.externalTriangulation != null) {
+    final csvTriCfg = project.externalTriangulation ??
+        (points.isNotEmpty ? autoInferExternalTriangulationConfig(points) : null);
+    if (csvTriCfg != null) {
       final tri = solveExternalTriangulation(
-        project.externalTriangulation!,
+        csvTriCfg,
         points,
       );
       if (tri.capisaldi.isNotEmpty || tri.points.isNotEmpty) {
@@ -391,7 +406,7 @@ String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
         lines.add('Tipo;Etichetta;X_m;Y_m;Riferimenti;Errore_RMS_mm;Verifica');
         for (final c in tri.capisaldi) {
           lines.add([
-            'CAPOSALDO',
+            'STAZIONE',
             c.label,
             c.x?.toStringAsFixed(3) ?? '',
             c.y?.toStringAsFixed(3) ?? '',
@@ -411,6 +426,20 @@ String buildProjectCsvString(SurveyProject project, List<SurveyPoint> points) {
                 .join(' '),
             p.rmsErrorMm?.toStringAsFixed(1) ?? '',
             p.statusMessage,
+          ].map(esc).join(';'));
+        }
+      }
+      if (tri.derivedDistances.isNotEmpty) {
+        lines.add('');
+        lines.add('Distanza_Ricavata_Da;A;Distanza_m;Misura_Diretta_m;Scarto_mm;Tipo');
+        for (final d in tri.derivedDistances) {
+          lines.add([
+            d.fromLabel,
+            d.toLabel,
+            d.distanceM.toStringAsFixed(3),
+            d.directMeasuredM?.toStringAsFixed(3) ?? '',
+            d.deltaMm?.toStringAsFixed(1) ?? '',
+            d.isClosingEdge ? 'CHIUSURA' : 'CONSECUTIVA',
           ].map(esc).join(';'));
         }
       }
@@ -844,9 +873,11 @@ Future<Uint8List> buildProjectXlsxBytes(
     ));
   }
 
-  if (project.externalTriangulation != null) {
+  final xlsxTriCfg = project.externalTriangulation ??
+      (points.isNotEmpty ? autoInferExternalTriangulationConfig(points) : null);
+  if (xlsxTriCfg != null) {
     final tri = solveExternalTriangulation(
-      project.externalTriangulation!,
+      xlsxTriCfg,
       points,
     );
     if (tri.capisaldi.isNotEmpty || tri.points.isNotEmpty) {
@@ -856,14 +887,14 @@ Future<Uint8List> buildProjectXlsxBytes(
           'Etichetta',
           'X_m',
           'Y_m',
-          'Capisaldi / Punti associati',
+          'Stazioni / Punti associati',
           'Misure (m)',
           'Errore_RMS_mm',
           'Verifica',
         ],
         for (final c in tri.capisaldi)
           [
-            'CAPOSALDO',
+            'STAZIONE',
             c.label,
             c.x?.toStringAsFixed(3) ?? '',
             c.y?.toStringAsFixed(3) ?? '',
@@ -890,6 +921,34 @@ Future<Uint8List> buildProjectXlsxBytes(
         name: 'Coordinate_Triangolate',
         rows: triRows,
         colWidths: const [13, 12, 12, 12, 24, 30, 15, 36],
+        rowHeights: const {},
+        images: const [],
+      ));
+    }
+    if (tri.derivedDistances.isNotEmpty) {
+      final distRows = <List<String>>[
+        [
+          'Da_Punto',
+          'A_Punto',
+          'Distanza_Calcolata_m',
+          'Misura_Diretta_m',
+          'Scarto_mm',
+          'Tipo',
+        ],
+        for (final d in tri.derivedDistances)
+          [
+            d.fromLabel,
+            d.toLabel,
+            d.distanceM.toStringAsFixed(3),
+            d.directMeasuredM?.toStringAsFixed(3) ?? '',
+            d.deltaMm?.toStringAsFixed(1) ?? '',
+            d.isClosingEdge ? 'Chiusura' : 'Contorno',
+          ],
+      ];
+      sheets.add(XlsxWorksheetData(
+        name: 'Distanze_Ricavate',
+        rows: distRows,
+        colWidths: const [14, 14, 22, 18, 14, 16],
         rowHeights: const {},
         images: const [],
       ));
@@ -1021,10 +1080,51 @@ Future<void> shareExportFormat(
             ));
           }
         }
+        for (final op in w.openings) {
+          final opKey = sanitizeFileName(op.label);
+          if (op.hasDetailPhoto) {
+            if (op.photoQuotes.isNotEmpty || op.detailNotes.trim().isNotEmpty) {
+              final annPng = await renderOpeningAnnotatedPhotoPng(
+                op.detailPhotoPath!,
+                op.photoQuotes,
+                notes: op.detailNotes,
+                title: '${room.name} (${w.code}) · ${op.label}',
+              );
+              if (annPng != null) {
+                archive.addFile(ArchiveFile(
+                  'foto_interne/${roomKey}_${w.code}_${opKey}_particolare_quotato.png',
+                  annPng.length,
+                  annPng,
+                ));
+              }
+            } else {
+              final rawOpBytes = await _tryReadFileBytes(op.detailPhotoPath);
+              if (rawOpBytes != null) {
+                archive.addFile(ArchiveFile(
+                  'foto_interne/${roomKey}_${w.code}_${opKey}_particolare.jpg',
+                  rawOpBytes.length,
+                  rawOpBytes,
+                ));
+              }
+            }
+          }
+          if (op.hasJambProfile) {
+            final jambPng =
+                await renderOpeningJambProfilePng(op, room.name, w.code);
+            if (jambPng != null) {
+              archive.addFile(ArchiveFile(
+                'sagome_luci/${roomKey}_${w.code}_${opKey}_sagoma.png',
+                jambPng.length,
+                jambPng,
+              ));
+            }
+          }
+        }
       }
     }
   } else {
-    final triCfg = project.externalTriangulation;
+    final triCfg = project.externalTriangulation ??
+        (points.isNotEmpty ? autoInferExternalTriangulationConfig(points) : null);
     if (triCfg != null) {
       final tri = solveExternalTriangulation(triCfg, points);
       if (tri.capisaldi.any((c) => c.isSolved) || tri.okPointsCount > 0) {

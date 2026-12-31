@@ -12,6 +12,8 @@ import '../services/plan_resolver.dart';
 import 'camera_crosshair_modal.dart';
 import 'crosshair_editor_modal.dart';
 import 'disto_model_toggle.dart';
+import 'opening_detail_photo_modal.dart';
+import 'opening_jamb_grid_modal.dart';
 import 'photo_preview_modal.dart';
 import 'plan_point_modal.dart';
 import 'scaled_plan_editor_modal.dart';
@@ -118,9 +120,9 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
               .join(',');
           final opSig = w.openings
               .map((o) =>
-                  '${o.id}:${o.kind.name}:${o.label}:${o.offsetM.toStringAsFixed(2)}:${o.widthM}:${o.heightM}:${o.sillHeightM}:${o.hingeSide.name}:${o.swingSide.name}')
+                  '${o.id}:${o.kind.name}:${o.label}:${o.offsetM.toStringAsFixed(2)}:${o.widthM}:${o.heightM}:${o.sillHeightM}:${o.hingeSide.name}:${o.swingSide.name}:${o.detailPhotoPath ?? ""}:${o.photoQuotes.length}:${o.jambProfile?.leftVertices.length ?? 0}-${o.jambProfile?.rightVertices.length ?? 0}-${o.jambProfile?.crossSpans.length ?? 0}')
               .join(',');
-          return '${w.id}:${w.code}:${w.totalLengthM}:${w.thicknessM}:[$segSig]:[$opSig]';
+          return '${w.id}:${w.code}:${w.totalLengthM}:${w.thicknessM}:${w.effectiveEndThicknessM}:[$segSig]:[$opSig]';
         }).join(';');
         final diagSig =
             r.diagonals.map((d) => '${d.id}:${d.code}:${d.lengthM}').join(',');
@@ -311,6 +313,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
         builder: (_) => ScaledPlanEditorModal(
           room: room,
           isClosed: widget.activeProject.status == ProjectStatus.closed,
+          distoModel: widget.activeProject.distoModel,
           onUnlockProject: widget.onUnlockProject,
           onSaveRoom: _updateInternalRoom,
         ),
@@ -327,8 +330,10 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
 
     final totalCtrl = TextEditingController(text: wall.totalLengthM);
     final thickCtrl = TextEditingController(text: wall.thicknessM);
+    final thickEndCtrl = TextEditingController(text: wall.effectiveEndThicknessM);
     final tolCtrl = TextEditingController(text: '${wall.toleranceMm}');
     final notesCtrl = TextEditingController(text: wall.notes);
+    bool isVariableThick = wall.hasVariableThickness;
     String? totalImgPath = wall.totalScreenImgPath;
     bool readingOcr = false;
 
@@ -394,6 +399,23 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: isVariableThick,
+                      title: const Text(
+                        'Spessore variabile inizio → fine',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      onChanged: (val) => setLocal(() {
+                        isVariableThick = val;
+                        if (val && thickEndCtrl.text.trim().isEmpty) {
+                          thickEndCtrl.text = thickCtrl.text.trim().isEmpty
+                              ? '0.30'
+                              : thickCtrl.text.trim();
+                        }
+                      }),
+                    ),
                     Row(
                       children: [
                         Expanded(
@@ -401,13 +423,31 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                             controller: thickCtrl,
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
-                            decoration: const InputDecoration(
-                              labelText: 'Spessore muro (m)',
-                              border: OutlineInputBorder(),
+                            decoration: InputDecoration(
+                              labelText: isVariableThick
+                                  ? 'Spessore inizio (m)'
+                                  : 'Spessore muro (m)',
+                              border: const OutlineInputBorder(),
                               isDense: true,
                             ),
                           ),
                         ),
+                        if (isVariableThick) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: thickEndCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                      decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Spessore fine (m)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(width: 8),
                         Expanded(
                           child: TextField(
@@ -548,11 +588,22 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       ),
     );
 
+    final nextStartThick = sanitizeDistoMeasureInput(thickCtrl.text);
+    final nextEndThick = sanitizeDistoMeasureInput(thickEndCtrl.text);
+    final effStart = nextStartThick.isEmpty ? wall.thicknessM : nextStartThick;
     final nextWall = wall.copyWith(
       totalLengthM: sanitizeDistoMeasureInput(totalCtrl.text),
-      thicknessM: sanitizeDistoMeasureInput(thickCtrl.text).isEmpty
-          ? wall.thicknessM
-          : sanitizeDistoMeasureInput(thickCtrl.text),
+      thicknessM: effStart,
+      endThicknessM: isVariableThick
+          ? (nextEndThick.isEmpty ? effStart : nextEndThick)
+          : null,
+      clearEndThicknessM: !isVariableThick ||
+          (parseNumericMeasureM(nextEndThick) != null &&
+              parseNumericMeasureM(effStart) != null &&
+              (parseNumericMeasureM(nextEndThick)! -
+                          parseNumericMeasureM(effStart)!)
+                      .abs() <=
+                  1e-4),
       toleranceMm: int.tryParse(tolCtrl.text.trim()) ?? wall.toleranceMm,
       notes: notesCtrl.text.trim(),
       totalScreenImgPath: totalImgPath,
@@ -560,6 +611,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     );
     totalCtrl.dispose();
     thickCtrl.dispose();
+    thickEndCtrl.dispose();
     tolCtrl.dispose();
     notesCtrl.dispose();
 
@@ -585,6 +637,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     OpeningKind kind = opening.kind;
     OpeningHingeSide hingeSide = opening.hingeSide;
     OpeningSwingSide swingSide = opening.swingSide;
+    WallOpening draftOp = opening;
     final labelCtrl = TextEditingController(text: opening.label);
     final offsetCtrl =
         TextEditingController(text: opening.offsetM.toStringAsFixed(2));
@@ -727,6 +780,73 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () async {
+                            final res = await showDialog<WallOpening>(
+                              context: ctx,
+                              builder: (_) => OpeningDetailPhotoModal(
+                                opening: draftOp,
+                                wallCode: wall.code,
+                                distoModel: widget.activeProject.distoModel,
+                              ),
+                            );
+                            if (res != null && ctx.mounted) {
+                              setLocal(() => draftOp = res);
+                            }
+                          },
+                          icon: const Icon(Icons.photo_camera_outlined, size: 15),
+                          label: Text(
+                            draftOp.hasDetailPhoto
+                                ? 'Foto (${draftOp.photoQuotes.length} quote)'
+                                : 'Foto & Quote',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () async {
+                            final res = await showDialog<OpeningJambProfile>(
+                              context: ctx,
+                              builder: (_) => OpeningJambGridModal(
+                                opening: draftOp,
+                                wallCode: wall.code,
+                                distoModel: widget.activeProject.distoModel,
+                              ),
+                            );
+                            if (res != null && ctx.mounted) {
+                              setLocal(
+                                () => draftOp = draftOp.copyWith(
+                                  jambProfile: res,
+                                  clearJambProfile: !res.isNotEmpty,
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.grid_on, size: 15),
+                          label: Text(
+                            draftOp.hasJambProfile
+                                ? 'Sagoma (${draftOp.jambProfile!.leftVertices.length}+${draftOp.jambProfile!.rightVertices.length})'
+                                : 'Sagoma Griglia',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -754,7 +874,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       ),
     );
 
-    final nextOp = opening.copyWith(
+    final nextOp = draftOp.copyWith(
       kind: kind,
       label: labelCtrl.text.trim().isEmpty
           ? opening.label
@@ -784,23 +904,27 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
 
     if (!mounted) return;
     if (action == 'DELETE') {
-      final nextWalls = room.walls
-          .map((w) => w.id == wall.id
-              ? w.copyWith(
-                  openings: w.openings.where((o) => o.id != opening.id).toList(),
-                )
-              : w)
-          .toList();
+      final nextWalls = room.walls.map((w) {
+        if (w.id != wall.id) return w;
+        final updated = w.copyWith(
+          openings: w.openings.where((o) => o.id != opening.id).toList(),
+        );
+        return updated.copyWith(
+          segments: syncWallSegmentsFromOpenings(updated),
+        );
+      }).toList();
       _updateInternalRoom(room.copyWith(walls: nextWalls));
     } else if (action == 'SAVE') {
-      final nextWalls = room.walls
-          .map((w) => w.id == wall.id
-              ? w.copyWith(
-                  openings:
-                      w.openings.map((o) => o.id == opening.id ? nextOp : o).toList(),
-                )
-              : w)
-          .toList();
+      final nextWalls = room.walls.map((w) {
+        if (w.id != wall.id) return w;
+        final updated = w.copyWith(
+          openings:
+              w.openings.map((o) => o.id == opening.id ? nextOp : o).toList(),
+        );
+        return updated.copyWith(
+          segments: syncWallSegmentsFromOpenings(updated),
+        );
+      }).toList();
       _updateInternalRoom(room.copyWith(walls: nextWalls));
     }
   }
@@ -2026,10 +2150,15 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
     final data =
         widget.activeProject.internalData ?? createDefaultInternalData();
 
-    final extTri = !isInterno &&
-            widget.activeProject.externalTriangulation != null
+    final effectiveExtTriCfg = !isInterno
+        ? (widget.activeProject.externalTriangulation ??
+            (widget.projectPoints.isNotEmpty
+                ? autoInferExternalTriangulationConfig(widget.projectPoints)
+                : null))
+        : null;
+    final extTri = effectiveExtTriCfg != null
         ? solveExternalTriangulation(
-            widget.activeProject.externalTriangulation!,
+            effectiveExtTriCfg,
             widget.projectPoints,
           )
         : null;
@@ -2610,7 +2739,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                 visualDensity: VisualDensity.compact,
                                 avatar: const Icon(Icons.edit_outlined, size: 13),
                                 label: Text(
-                                  '${w.code} (sp.${w.thicknessM}m) · ${op.label} ${op.widthM}×${op.heightM}m',
+                                  '${w.code} (sp.${w.thicknessSummaryLabel}m) · ${op.label} ${op.widthM}×${op.heightM}m',
                                   style: const TextStyle(fontSize: 11),
                                 ),
                                 onPressed: () =>
@@ -2755,7 +2884,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Coordinate triangolate (capisaldi)',
+                            'Triangolazioni (stazioni, coordinate e distanze)',
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w800,
@@ -2868,6 +2997,49 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                            ],
+                          ),
+                        ),
+                    ],
+                    if (extTri.derivedDistances.isNotEmpty) ...[
+                      const Divider(height: 14),
+                      const Text(
+                        'Distanze ricavate per trilaterazione:',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final dd in extTri.derivedDistances)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.straighten,
+                                size: 14,
+                                color: Color(0xFF0284C7),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${dd.fromLabel} ↔ ${dd.toLabel}${dd.isClosingEdge ? " (chiusura)" : ""}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${dd.distanceM.toStringAsFixed(3)} m',
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF0284C7),
+                                ),
+                              ),
                             ],
                           ),
                         ),

@@ -139,6 +139,240 @@ String? extractNumericMeasureFromText(String raw) {
   return clean;
 }
 
+class OpeningGridPoint {
+  final double x;
+  final double y;
+
+  const OpeningGridPoint(this.x, this.y);
+
+  OpeningGridPoint copyWith({double? x, double? y}) =>
+      OpeningGridPoint(x ?? this.x, y ?? this.y);
+
+  Map<String, dynamic> toJson() => {
+        'x': x,
+        'y': y,
+      };
+
+  factory OpeningGridPoint.fromJson(Map<String, dynamic> json) =>
+      OpeningGridPoint(
+        (json['x'] as num?)?.toDouble() ?? 0.0,
+        (json['y'] as num?)?.toDouble() ?? 0.0,
+      );
+}
+
+class OpeningCrossSpan {
+  final String id;
+  final int leftVertexIndex;
+  final int rightVertexIndex;
+  final String label;
+  final String measure;
+  final String unit;
+
+  const OpeningCrossSpan({
+    required this.id,
+    required this.leftVertexIndex,
+    required this.rightVertexIndex,
+    required this.label,
+    this.measure = '',
+    this.unit = 'cm',
+  });
+
+  OpeningCrossSpan copyWith({
+    String? id,
+    int? leftVertexIndex,
+    int? rightVertexIndex,
+    String? label,
+    String? measure,
+    String? unit,
+  }) {
+    return OpeningCrossSpan(
+      id: id ?? this.id,
+      leftVertexIndex: leftVertexIndex ?? this.leftVertexIndex,
+      rightVertexIndex: rightVertexIndex ?? this.rightVertexIndex,
+      label: label ?? this.label,
+      measure: measure ?? this.measure,
+      unit: unit ?? this.unit,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'leftVertexIndex': leftVertexIndex,
+        'rightVertexIndex': rightVertexIndex,
+        'label': label,
+        'measure': measure,
+        'unit': unit,
+      };
+
+  factory OpeningCrossSpan.fromJson(Map<String, dynamic> json) {
+    return OpeningCrossSpan(
+      id: json['id'] as String? ??
+          'cs_${DateTime.now().millisecondsSinceEpoch}',
+      leftVertexIndex: (json['leftVertexIndex'] as num?)?.toInt() ?? 0,
+      rightVertexIndex: (json['rightVertexIndex'] as num?)?.toInt() ?? 0,
+      label: json['label'] as String? ?? 'Luce',
+      measure: json['measure'] as String? ?? '',
+      unit: (json['unit'] as String?) == 'm' ? 'm' : 'cm',
+    );
+  }
+}
+
+class OpeningJambProfile {
+  final List<OpeningGridPoint> leftVertices;
+  final List<OpeningGridPoint> rightVertices;
+  final Map<String, String> leftSegmentMeasures;
+  final Map<String, String> rightSegmentMeasures;
+  final String unit;
+  final List<OpeningCrossSpan> crossSpans;
+  final String notes;
+
+  const OpeningJambProfile({
+    this.leftVertices = const [],
+    this.rightVertices = const [],
+    this.leftSegmentMeasures = const {},
+    this.rightSegmentMeasures = const {},
+    this.unit = 'cm',
+    this.crossSpans = const [],
+    this.notes = '',
+  });
+
+  bool get isNotEmpty =>
+      leftVertices.isNotEmpty ||
+      rightVertices.isNotEmpty ||
+      crossSpans.isNotEmpty ||
+      notes.trim().isNotEmpty;
+
+  int get totalQuotedSegments =>
+      leftSegmentMeasures.values.where((v) => v.trim().isNotEmpty).length +
+      rightSegmentMeasures.values.where((v) => v.trim().isNotEmpty).length;
+
+  OpeningJambProfile copyWith({
+    List<OpeningGridPoint>? leftVertices,
+    List<OpeningGridPoint>? rightVertices,
+    Map<String, String>? leftSegmentMeasures,
+    Map<String, String>? rightSegmentMeasures,
+    String? unit,
+    List<OpeningCrossSpan>? crossSpans,
+    String? notes,
+  }) {
+    return OpeningJambProfile(
+      leftVertices: leftVertices ?? this.leftVertices,
+      rightVertices: rightVertices ?? this.rightVertices,
+      leftSegmentMeasures: leftSegmentMeasures ?? this.leftSegmentMeasures,
+      rightSegmentMeasures: rightSegmentMeasures ?? this.rightSegmentMeasures,
+      unit: unit ?? this.unit,
+      crossSpans: crossSpans ?? this.crossSpans,
+      notes: notes ?? this.notes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'leftVertices': leftVertices.map((v) => v.toJson()).toList(),
+        'rightVertices': rightVertices.map((v) => v.toJson()).toList(),
+        'leftSegmentMeasures': leftSegmentMeasures,
+        'rightSegmentMeasures': rightSegmentMeasures,
+        'unit': unit,
+        'crossSpans': crossSpans.map((c) => c.toJson()).toList(),
+        'notes': notes,
+      };
+
+  factory OpeningJambProfile.fromJson(Map<String, dynamic> json) {
+    final lMapRaw = json['leftSegmentMeasures'] as Map<String, dynamic>? ?? {};
+    final rMapRaw = json['rightSegmentMeasures'] as Map<String, dynamic>? ?? {};
+    return OpeningJambProfile(
+      leftVertices: (json['leftVertices'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(OpeningGridPoint.fromJson)
+          .toList(),
+      rightVertices: (json['rightVertices'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(OpeningGridPoint.fromJson)
+          .toList(),
+      leftSegmentMeasures: {
+        for (final e in lMapRaw.entries) e.key: e.value?.toString() ?? '',
+      },
+      rightSegmentMeasures: {
+        for (final e in rMapRaw.entries) e.key: e.value?.toString() ?? '',
+      },
+      unit: (json['unit'] as String?) == 'm' ? 'm' : 'cm',
+      crossSpans: (json['crossSpans'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(OpeningCrossSpan.fromJson)
+          .toList(),
+      notes: json['notes'] as String? ?? '',
+    );
+  }
+}
+
+class OpeningPhotoQuote {
+  final String id;
+  final double startXPct;
+  final double startYPct;
+  final double endXPct;
+  final double endYPct;
+  final String measureLabel;
+  final String note;
+  final int colorValue;
+
+  const OpeningPhotoQuote({
+    required this.id,
+    required this.startXPct,
+    required this.startYPct,
+    required this.endXPct,
+    required this.endYPct,
+    required this.measureLabel,
+    this.note = '',
+    this.colorValue = 0xFFFACC15,
+  });
+
+  OpeningPhotoQuote copyWith({
+    String? id,
+    double? startXPct,
+    double? startYPct,
+    double? endXPct,
+    double? endYPct,
+    String? measureLabel,
+    String? note,
+    int? colorValue,
+  }) {
+    return OpeningPhotoQuote(
+      id: id ?? this.id,
+      startXPct: startXPct ?? this.startXPct,
+      startYPct: startYPct ?? this.startYPct,
+      endXPct: endXPct ?? this.endXPct,
+      endYPct: endYPct ?? this.endYPct,
+      measureLabel: measureLabel ?? this.measureLabel,
+      note: note ?? this.note,
+      colorValue: colorValue ?? this.colorValue,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'startXPct': startXPct,
+        'startYPct': startYPct,
+        'endXPct': endXPct,
+        'endYPct': endYPct,
+        'measureLabel': measureLabel,
+        'note': note,
+        'colorValue': colorValue,
+      };
+
+  factory OpeningPhotoQuote.fromJson(Map<String, dynamic> json) {
+    return OpeningPhotoQuote(
+      id: json['id'] as String? ??
+          'pq_${DateTime.now().millisecondsSinceEpoch}',
+      startXPct: (json['startXPct'] as num?)?.toDouble() ?? 20.0,
+      startYPct: (json['startYPct'] as num?)?.toDouble() ?? 50.0,
+      endXPct: (json['endXPct'] as num?)?.toDouble() ?? 80.0,
+      endYPct: (json['endYPct'] as num?)?.toDouble() ?? 50.0,
+      measureLabel: json['measureLabel'] as String? ?? '',
+      note: json['note'] as String? ?? '',
+      colorValue: (json['colorValue'] as num?)?.toInt() ?? 0xFFFACC15,
+    );
+  }
+}
+
 class WallOpening {
   final String id;
   final OpeningKind kind;
@@ -149,6 +383,10 @@ class WallOpening {
   final String sillHeightM;
   final OpeningHingeSide hingeSide;
   final OpeningSwingSide swingSide;
+  final String? detailPhotoPath;
+  final String detailNotes;
+  final List<OpeningPhotoQuote> photoQuotes;
+  final OpeningJambProfile? jambProfile;
 
   const WallOpening({
     required this.id,
@@ -160,7 +398,16 @@ class WallOpening {
     required this.sillHeightM,
     this.hingeSide = OpeningHingeSide.left,
     this.swingSide = OpeningSwingSide.inward,
+    this.detailPhotoPath,
+    this.detailNotes = '',
+    this.photoQuotes = const [],
+    this.jambProfile,
   });
+
+  bool get hasDetailPhoto =>
+      detailPhotoPath != null && detailPhotoPath!.trim().isNotEmpty;
+
+  bool get hasJambProfile => jambProfile != null && jambProfile!.isNotEmpty;
 
   WallOpening copyWith({
     String? id,
@@ -172,6 +419,12 @@ class WallOpening {
     String? sillHeightM,
     OpeningHingeSide? hingeSide,
     OpeningSwingSide? swingSide,
+    String? detailPhotoPath,
+    bool clearDetailPhotoPath = false,
+    String? detailNotes,
+    List<OpeningPhotoQuote>? photoQuotes,
+    OpeningJambProfile? jambProfile,
+    bool clearJambProfile = false,
   }) {
     return WallOpening(
       id: id ?? this.id,
@@ -183,6 +436,12 @@ class WallOpening {
       sillHeightM: sillHeightM ?? this.sillHeightM,
       hingeSide: hingeSide ?? this.hingeSide,
       swingSide: swingSide ?? this.swingSide,
+      detailPhotoPath: clearDetailPhotoPath
+          ? null
+          : (detailPhotoPath ?? this.detailPhotoPath),
+      detailNotes: detailNotes ?? this.detailNotes,
+      photoQuotes: photoQuotes ?? this.photoQuotes,
+      jambProfile: clearJambProfile ? null : (jambProfile ?? this.jambProfile),
     );
   }
 
@@ -196,9 +455,16 @@ class WallOpening {
         'sillHeightM': sillHeightM,
         'hingeSide': hingeSide == OpeningHingeSide.right ? 'RIGHT' : 'LEFT',
         'swingSide': swingSide == OpeningSwingSide.outward ? 'OUTWARD' : 'INWARD',
+        if (detailPhotoPath != null) 'detailPhotoPath': detailPhotoPath,
+        if (detailNotes.isNotEmpty) 'detailNotes': detailNotes,
+        if (photoQuotes.isNotEmpty)
+          'photoQuotes': photoQuotes.map((q) => q.toJson()).toList(),
+        if (jambProfile != null && jambProfile!.isNotEmpty)
+          'jambProfile': jambProfile!.toJson(),
       };
 
   factory WallOpening.fromJson(Map<String, dynamic> json) {
+    final jpJson = json['jambProfile'] as Map<String, dynamic>?;
     return WallOpening(
       id: json['id'] as String? ?? 'op_${DateTime.now().millisecondsSinceEpoch}',
       kind: (json['kind'] as String?) == 'PORTA'
@@ -215,6 +481,14 @@ class WallOpening {
       swingSide: (json['swingSide'] as String?) == 'OUTWARD'
           ? OpeningSwingSide.outward
           : OpeningSwingSide.inward,
+      detailPhotoPath: json['detailPhotoPath'] as String?,
+      detailNotes: json['detailNotes'] as String? ?? '',
+      photoQuotes: (json['photoQuotes'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(OpeningPhotoQuote.fromJson)
+          .toList(),
+      jambProfile:
+          jpJson != null ? OpeningJambProfile.fromJson(jpJson) : null,
     );
   }
 }
@@ -332,6 +606,7 @@ class InternalWall {
   final String? totalScreenImgPath;
   final int toleranceMm;
   final String thicknessM;
+  final String? endThicknessM;
   final List<WallOpening> openings;
   final List<WallSegment> segments;
   final String notes;
@@ -344,10 +619,29 @@ class InternalWall {
     this.totalScreenImgPath,
     this.toleranceMm = 10,
     this.thicknessM = '0.30',
+    this.endThicknessM,
     this.openings = const [],
     this.segments = const [],
     this.notes = '',
   });
+
+  bool get hasVariableThickness {
+    final endRaw = endThicknessM?.trim() ?? '';
+    if (endRaw.isEmpty) return false;
+    final startVal = double.tryParse(thicknessM.replaceAll(',', '.'));
+    final endVal = double.tryParse(endRaw.replaceAll(',', '.'));
+    if (startVal == null || endVal == null) return endRaw != thicknessM.trim();
+    return (startVal - endVal).abs() > 1e-4;
+  }
+
+  String get effectiveEndThicknessM =>
+      (endThicknessM != null && endThicknessM!.trim().isNotEmpty)
+          ? endThicknessM!.trim()
+          : thicknessM;
+
+  String get thicknessSummaryLabel => hasVariableThickness
+      ? '$thicknessM→$effectiveEndThicknessM'
+      : thicknessM;
 
   InternalWall copyWith({
     String? id,
@@ -358,6 +652,8 @@ class InternalWall {
     bool clearTotalScreenImgPath = false,
     int? toleranceMm,
     String? thicknessM,
+    String? endThicknessM,
+    bool clearEndThicknessM = false,
     List<WallOpening>? openings,
     List<WallSegment>? segments,
     String? notes,
@@ -372,6 +668,9 @@ class InternalWall {
           : (totalScreenImgPath ?? this.totalScreenImgPath),
       toleranceMm: toleranceMm ?? this.toleranceMm,
       thicknessM: thicknessM ?? this.thicknessM,
+      endThicknessM: clearEndThicknessM
+          ? null
+          : (endThicknessM ?? this.endThicknessM),
       openings: openings ?? this.openings,
       segments: segments ?? this.segments,
       notes: notes ?? this.notes,
@@ -386,12 +685,15 @@ class InternalWall {
         'totalScreenImgPath': totalScreenImgPath,
         'toleranceMm': toleranceMm,
         'thicknessM': thicknessM,
+        if (endThicknessM != null && endThicknessM!.trim().isNotEmpty)
+          'endThicknessM': endThicknessM,
         'openings': openings.map((o) => o.toJson()).toList(),
         'segments': segments.map((s) => s.toJson()).toList(),
         'notes': notes,
       };
 
   factory InternalWall.fromJson(Map<String, dynamic> json) {
+    final rawEnd = (json['endThicknessM'] as String?)?.trim();
     return InternalWall(
       id: json['id'] as String? ?? 'wall_${DateTime.now().millisecondsSinceEpoch}',
       code: json['code'] as String? ?? 'L1',
@@ -400,6 +702,7 @@ class InternalWall {
       totalScreenImgPath: json['totalScreenImgPath'] as String?,
       toleranceMm: (json['toleranceMm'] as num?)?.toInt() ?? 10,
       thicknessM: json['thicknessM'] as String? ?? '0.30',
+      endThicknessM: (rawEnd != null && rawEnd.isNotEmpty) ? rawEnd : null,
       openings: (json['openings'] as List<dynamic>? ?? [])
           .map((e) => WallOpening.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
@@ -1303,27 +1606,30 @@ class ExternalTriangulationConfig {
   static const List<String> defaultLabels = ['A', 'B', 'C', 'D', 'E'];
 
   factory ExternalTriangulationConfig.defaults({int count = 2}) {
-    final clamped = count.clamp(2, 5);
+    final clamped = count.clamp(2, 12);
     return ExternalTriangulationConfig(
       capisaldiCount: clamped,
       capisaldi: List.generate(
         clamped,
-        (i) => ExternalCaposaldo(
-          id: 'cap_${defaultLabels[i]}',
-          label: defaultLabels[i],
-        ),
+        (i) {
+          final lbl = i < defaultLabels.length ? defaultLabels[i] : 'S${i + 1}';
+          return ExternalCaposaldo(
+            id: 'cap_${lbl}_$i',
+            label: lbl,
+          );
+        },
       ),
     );
   }
 
   ExternalTriangulationConfig withCount(int nextCount) {
-    final clamped = nextCount.clamp(2, 5);
+    final clamped = nextCount.clamp(2, 12);
     final list = <ExternalCaposaldo>[...capisaldi];
     while (list.length < clamped) {
       final idx = list.length;
       final baseLabel = idx < defaultLabels.length
           ? defaultLabels[idx]
-          : 'C${idx + 1}';
+          : 'S${idx + 1}';
       var lbl = baseLabel;
       var suffix = 2;
       while (list.any((c) => c.label.trim().toUpperCase() == lbl.toUpperCase())) {
@@ -1345,7 +1651,7 @@ class ExternalTriangulationConfig {
     Map<String, int>? pointSideSigns,
   }) {
     return ExternalTriangulationConfig(
-      capisaldiCount: (capisaldiCount ?? this.capisaldiCount).clamp(2, 5),
+      capisaldiCount: (capisaldiCount ?? this.capisaldiCount).clamp(2, 12),
       capisaldi: capisaldi ?? this.capisaldi,
       manualDistancesM: manualDistancesM ?? this.manualDistancesM,
       pointSideSigns: pointSideSigns ?? this.pointSideSigns,
@@ -1373,7 +1679,7 @@ class ExternalTriangulationConfig {
     }
     final count = ((json['capisaldiCount'] as num?)?.toInt() ??
             (parsedCaps.length >= 2 ? parsedCaps.length : 2))
-        .clamp(2, 5);
+        .clamp(2, 12);
     final rawDist = json['manualDistancesM'];
     final parsedDist = <String, String>{};
     if (rawDist is Map) {

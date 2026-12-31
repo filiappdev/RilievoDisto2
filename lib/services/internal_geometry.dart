@@ -422,8 +422,14 @@ InternalWall createEmptyWall(
   );
 }
 
+String vertexPointLabel(int vertexIndex) {
+  if (vertexIndex < 0) return 'A';
+  if (vertexIndex < 26) return String.fromCharCode(65 + vertexIndex);
+  return 'P${vertexIndex + 1}';
+}
+
 String vertexWallsLabel(int vertexIndex, int wallCount) {
-  if (wallCount <= 0) return 'V${vertexIndex + 1}';
+  if (wallCount <= 0) return vertexPointLabel(vertexIndex);
   final vNorm = ((vertexIndex % wallCount) + wallCount) % wallCount;
   final prevWall = ((vNorm - 1 + wallCount) % wallCount) + 1;
   final nextWall = vNorm + 1;
@@ -436,12 +442,17 @@ String formatDiagonalLabel(
   int wallCount, [
   String? code,
 ]) {
-  final vFrom = 'V${fromVertexIdx + 1}';
-  final vTo = 'V${toVertexIdx + 1}';
-  final cornerFrom = vertexWallsLabel(fromVertexIdx, wallCount);
-  final cornerTo = vertexWallsLabel(toVertexIdx, wallCount);
-  final prefix = (code != null && code.isNotEmpty) ? '$code: ' : '';
-  return '$prefix$vFrom ↔ $vTo (tra $cornerFrom e $cornerTo)';
+  final pFrom = vertexPointLabel(fromVertexIdx);
+  final pTo = vertexPointLabel(toVertexIdx);
+  final rawCode = code?.trim() ?? '';
+  if (rawCode.isEmpty) {
+    return 'da $pFrom a $pTo';
+  }
+  final dMatch = RegExp(r'^[Dd](\d+)$').firstMatch(rawCode);
+  if (dMatch != null) {
+    return 'Diagonale ${dMatch.group(1)}: da $pFrom a $pTo';
+  }
+  return '$rawCode: da $pFrom a $pTo';
 }
 
 InternalRoom createEmptyRoom(String floorId, int roomNumber, [String? customName]) {
@@ -1522,6 +1533,7 @@ class OutwardWallFrame {
   final Point2D outerB;
   final double lengthM;
   final double thicknessM;
+  final double endThicknessM;
   final double ux;
   final double uy;
   final double outX;
@@ -1537,13 +1549,57 @@ class OutwardWallFrame {
     required this.outerB,
     required this.lengthM,
     required this.thicknessM,
+    double? endThicknessM,
     required this.ux,
     required this.uy,
     required this.outX,
     required this.outY,
     required this.inX,
     required this.inY,
-  });
+  }) : endThicknessM = endThicknessM ?? thicknessM;
+
+  double get startThicknessM => thicknessM;
+  double get averageThicknessM => (thicknessM + endThicknessM) * 0.5;
+  bool get isVariableThickness => (thicknessM - endThicknessM).abs() > 1e-4;
+
+  double thicknessAtM(double distM) {
+    if (!isVariableThickness || lengthM <= 1e-6) return thicknessM;
+    final t = (distM / lengthM).clamp(0.0, 1.0);
+    return thicknessM + (endThicknessM - thicknessM) * t;
+  }
+
+  Point2D outerPointAtM(double distM) {
+    final t = thicknessAtM(distM);
+    return Point2D(
+      innerA.x + ux * distM + outX * t,
+      innerA.y + uy * distM + outY * t,
+    );
+  }
+
+  Point2D wallPointAtFraction(double distM, double depthFraction) {
+    final t = thicknessAtM(distM) * depthFraction;
+    return Point2D(
+      innerA.x + ux * distM + outX * t,
+      innerA.y + uy * distM + outY * t,
+    );
+  }
+}
+
+({List<double> startM, List<double> endM}) extractRoomWallThicknesses(
+  InternalRoom room,
+) {
+  final defT = double.parse(defaultWallThicknessM);
+  final startM = <double>[];
+  final endM = <double>[];
+  for (final w in room.walls) {
+    final sT = parseNumericMeasureM(w.thicknessM) ?? defT;
+    final eT = (w.endThicknessM != null && w.endThicknessM!.trim().isNotEmpty)
+        ? (parseNumericMeasureM(w.endThicknessM) ?? sT)
+        : sT;
+    startM.add(sT);
+    endM.add(eT);
+  }
+  return (startM: startM, endM: endM);
 }
 
 Point2D? _intersectLines(
@@ -1564,8 +1620,9 @@ Point2D? _intersectLines(
 
 List<OutwardWallFrame> computeOutwardEdgeFrames(
   List<Point2D> vertices,
-  List<double> wallThicknessesM,
-) {
+  List<double> wallThicknessesM, {
+  List<double>? wallEndThicknessesM,
+}) {
   final n = vertices.length;
   if (n < 3) return [];
 
@@ -1587,18 +1644,35 @@ List<OutwardWallFrame> computeOutwardEdgeFrames(
     final uy = len > 1e-9 ? dy / len : 0.0;
     final outX = outwardSign * uy;
     final outY = -outwardSign * ux;
-    final t = math.max(0.05, i < wallThicknessesM.length ? wallThicknessesM[i] : 0.3);
+    final tStart =
+        math.max(0.05, i < wallThicknessesM.length ? wallThicknessesM[i] : 0.3);
+    final tEnd = math.max(
+      0.05,
+      (wallEndThicknessesM != null && i < wallEndThicknessesM.length)
+          ? wallEndThicknessesM[i]
+          : tStart,
+    );
+    final shiftA = Point2D(a.x + outX * tStart, a.y + outY * tStart);
+    final shiftB = Point2D(b.x + outX * tEnd, b.y + outY * tEnd);
+    final odx = shiftB.x - shiftA.x;
+    final ody = shiftB.y - shiftA.y;
+    final oLen = _hypot(odx, ody);
+    final uxOuter = oLen > 1e-9 ? odx / oLen : ux;
+    final uyOuter = oLen > 1e-9 ? ody / oLen : uy;
     return (
       a: a,
       b: b,
       len: len,
       ux: ux,
       uy: uy,
+      uxOuter: uxOuter,
+      uyOuter: uyOuter,
       outX: outX,
       outY: outY,
-      t: t,
-      shiftA: Point2D(a.x + outX * t, a.y + outY * t),
-      shiftB: Point2D(b.x + outX * t, b.y + outY * t),
+      tStart: tStart,
+      tEnd: tEnd,
+      shiftA: shiftA,
+      shiftB: shiftB,
     );
   });
 
@@ -1608,13 +1682,15 @@ List<OutwardWallFrame> computeOutwardEdgeFrames(
     final curr = rawEdges[i];
     final inter = _intersectLines(
       prev.shiftA,
-      prev.ux,
-      prev.uy,
+      prev.uxOuter,
+      prev.uyOuter,
       curr.shiftA,
-      curr.ux,
-      curr.uy,
+      curr.uxOuter,
+      curr.uyOuter,
     );
-    final maxMiter = math.max(prev.t, curr.t) * 3.0;
+    final maxMiter =
+        math.max(math.max(prev.tStart, prev.tEnd), math.max(curr.tStart, curr.tEnd)) *
+            3.0;
     if (inter != null && _dist2d(inter, curr.a) <= maxMiter) {
       outerCorners.add(inter);
     } else {
@@ -1634,7 +1710,8 @@ List<OutwardWallFrame> computeOutwardEdgeFrames(
       outerA: outerCorners[i],
       outerB: outerCorners[(i + 1) % n],
       lengthM: e.len,
-      thicknessM: e.t,
+      thicknessM: e.tStart,
+      endThicknessM: e.tEnd,
       ux: e.ux,
       uy: e.uy,
       outX: e.outX,
@@ -2015,6 +2092,141 @@ List<WallOpening> applyDimensionQuoteEdit(
   return openings;
 }
 
+/// Synchronizes `wall.segments` (used by "Verifica misure parziali") from
+/// CAD-placed `wall.openings` whenever openings are dropped, moved, resized,
+/// quote-edited or deleted in `Pianta: Porte, Finestre & Spessori`.
+List<WallSegment> syncWallSegmentsFromOpenings(
+  InternalWall wall, {
+  double? fallbackLengthM,
+}) {
+  final wallLenM = parseNumericMeasureM(wall.totalLengthM) ??
+      ((fallbackLengthM != null && fallbackLengthM > 0.05)
+          ? fallbackLengthM
+          : 0.0);
+  final sortedOps = sortWallOpenings(wall.openings);
+
+  if (sortedOps.isEmpty) {
+    final existingMuro = wall.segments
+        .where((s) => s.kind == WallSegmentKind.muro)
+        .cast<WallSegment?>()
+        .firstWhere((_) => true, orElse: () => null);
+    return [
+      WallSegment(
+        id: existingMuro?.id ?? makeInternalId('seg'),
+        kind: WallSegmentKind.muro,
+        label: 'M1 (Totale muro)',
+        lengthM: wall.totalLengthM.trim().isNotEmpty
+            ? wall.totalLengthM
+            : (wallLenM > 0 ? wallLenM.toStringAsFixed(3) : ''),
+        screenImgPath: existingMuro?.screenImgPath ?? wall.totalScreenImgPath,
+        notes: existingMuro?.notes ?? '',
+      ),
+    ];
+  }
+
+  final oldSegById = <String, WallSegment>{
+    for (final s in wall.segments) s.id: s,
+  };
+  final oldMuros =
+      wall.segments.where((s) => s.kind == WallSegmentKind.muro).toList();
+  final oldOpenings =
+      wall.segments.where((s) => s.kind == WallSegmentKind.apertura).toList();
+
+  final spans = wallLenM > 0.05
+      ? computeWallDimensionSpans(wallLenM, sortedOps)
+      : const <WallDimensionSpan>[];
+
+  final nextSegs = <WallSegment>[];
+  int muroIdx = 0;
+
+  WallSegment buildOpeningSeg(WallOpening op, double widthVal) {
+    final prevOpSeg = oldSegById['seg_${op.id}'] ??
+        oldOpenings.cast<WallSegment?>().firstWhere(
+              (s) =>
+                  s != null &&
+                  s.label.trim().toLowerCase() == op.label.trim().toLowerCase(),
+              orElse: () => null,
+            );
+    final opType = op.kind == OpeningKind.porta
+        ? OpeningType.porta
+        : (prevOpSeg?.openingType == OpeningType.portafinestra
+            ? OpeningType.portafinestra
+            : OpeningType.finestra);
+    return WallSegment(
+      id: prevOpSeg?.id ?? 'seg_${op.id}',
+      kind: WallSegmentKind.apertura,
+      openingType: opType,
+      label: op.label.trim().isNotEmpty
+          ? op.label.trim()
+          : (op.kind == OpeningKind.porta ? 'Porta' : 'Finestra'),
+      lengthM: widthVal.toStringAsFixed(3),
+      openingHeightM: op.heightM,
+      sillHeightM: op.kind == OpeningKind.porta ? '0.00' : op.sillHeightM,
+      screenImgPath: prevOpSeg?.screenImgPath,
+      openingPhotoPath: prevOpSeg?.openingPhotoPath ?? op.detailPhotoPath,
+      notes: (prevOpSeg?.notes ?? '').isNotEmpty
+          ? prevOpSeg!.notes
+          : op.detailNotes,
+    );
+  }
+
+  if (spans.isNotEmpty) {
+    for (final sp in spans) {
+      if (sp.kind == WallDimensionSpanKind.openingWidth &&
+          sp.openingId != null) {
+        final op = sortedOps.firstWhere(
+          (o) => o.id == sp.openingId,
+          orElse: () => sortedOps.first,
+        );
+        final w = parseNumericMeasureM(op.widthM) ?? sp.lengthM;
+        nextSegs.add(buildOpeningSeg(op, w));
+      } else {
+        if (sp.lengthM < 0.001) continue;
+        muroIdx++;
+        final prevMuro =
+            muroIdx - 1 < oldMuros.length ? oldMuros[muroIdx - 1] : null;
+        nextSegs.add(WallSegment(
+          id: prevMuro?.id ?? 'seg_muro_${wall.id}_$muroIdx',
+          kind: WallSegmentKind.muro,
+          label: 'M$muroIdx (${sp.label})',
+          lengthM: sp.lengthM.toStringAsFixed(3),
+          screenImgPath: prevMuro?.screenImgPath,
+          notes: prevMuro?.notes ?? '',
+        ));
+      }
+    }
+  } else {
+    for (final op in sortedOps) {
+      muroIdx++;
+      final prevMuro =
+          muroIdx - 1 < oldMuros.length ? oldMuros[muroIdx - 1] : null;
+      nextSegs.add(WallSegment(
+        id: prevMuro?.id ?? 'seg_muro_${wall.id}_$muroIdx',
+        kind: WallSegmentKind.muro,
+        label: 'M$muroIdx',
+        lengthM: '',
+        screenImgPath: prevMuro?.screenImgPath,
+        notes: prevMuro?.notes ?? '',
+      ));
+      final w = parseNumericMeasureM(op.widthM) ?? 0.8;
+      nextSegs.add(buildOpeningSeg(op, w));
+    }
+    muroIdx++;
+    final lastMuro =
+        muroIdx - 1 < oldMuros.length ? oldMuros[muroIdx - 1] : null;
+    nextSegs.add(WallSegment(
+      id: lastMuro?.id ?? 'seg_muro_${wall.id}_$muroIdx',
+      kind: WallSegmentKind.muro,
+      label: 'M$muroIdx',
+      lengthM: '',
+      screenImgPath: lastMuro?.screenImgPath,
+      notes: lastMuro?.notes ?? '',
+    ));
+  }
+
+  return nextSegs;
+}
+
 double _perpendicularDistance(Point2D p, Point2D p1, Point2D p2) {
   final dx = p2.x - p1.x;
   final dy = p2.y - p1.y;
@@ -2259,12 +2471,12 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
     ),
   );
 
-  final thicknesses = room.walls
-      .map((w) =>
-          parseNumericMeasureM(w.thicknessM) ??
-          double.parse(defaultWallThicknessM))
-      .toList();
-  final wallFrames = computeOutwardEdgeFrames(verts, thicknesses);
+  final thickLists = extractRoomWallThicknesses(room);
+  final wallFrames = computeOutwardEdgeFrames(
+    verts,
+    thickLists.startM,
+    wallEndThicknessesM: thickLists.endM,
+  );
 
   double minX = double.infinity;
   double maxX = double.negativeInfinity;
@@ -2414,14 +2626,14 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
       // Draw proportional doors & windows inside wall frame
       final resolvedOps = resolveWallOpeningsForRender(wall, f.lengthM);
       for (final op in resolvedOps) {
+        final dA = op.offsetM;
+        final dB = op.offsetM + op.widthM;
         final iA = Point2D(
-            f.innerA.x + f.ux * op.offsetM, f.innerA.y + f.uy * op.offsetM);
-        final iB = Point2D(f.innerA.x + f.ux * (op.offsetM + op.widthM),
-            f.innerA.y + f.uy * (op.offsetM + op.widthM));
-        final oA = Point2D(
-            iA.x + f.outX * f.thicknessM, iA.y + f.outY * f.thicknessM);
-        final oB = Point2D(
-            iB.x + f.outX * f.thicknessM, iB.y + f.outY * f.thicknessM);
+            f.innerA.x + f.ux * dA, f.innerA.y + f.uy * dA);
+        final iB = Point2D(
+            f.innerA.x + f.ux * dB, f.innerA.y + f.uy * dB);
+        final oA = f.outerPointAtM(dA);
+        final oB = f.outerPointAtM(dB);
 
         final clearQuad = Path()
           ..moveTo(toPx(iA).dx, toPx(iA).dy)
@@ -2443,14 +2655,10 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
         if (op.kind == OpeningKind.finestra || op.isPortafinestra) {
           canvas.drawLine(toPx(iA), toPx(iB), opStroke);
           canvas.drawLine(toPx(oA), toPx(oB), opStroke);
-          final g1A = Point2D(iA.x + f.outX * f.thicknessM * 0.42,
-              iA.y + f.outY * f.thicknessM * 0.42);
-          final g1B = Point2D(iB.x + f.outX * f.thicknessM * 0.42,
-              iB.y + f.outY * f.thicknessM * 0.42);
-          final g2A = Point2D(iA.x + f.outX * f.thicknessM * 0.58,
-              iA.y + f.outY * f.thicknessM * 0.58);
-          final g2B = Point2D(iB.x + f.outX * f.thicknessM * 0.58,
-              iB.y + f.outY * f.thicknessM * 0.58);
+          final g1A = f.wallPointAtFraction(dA, 0.42);
+          final g1B = f.wallPointAtFraction(dB, 0.42);
+          final g2A = f.wallPointAtFraction(dA, 0.58);
+          final g2B = f.wallPointAtFraction(dB, 0.58);
           canvas.drawLine(toPx(g1A), toPx(g1B), opStroke);
           canvas.drawLine(toPx(g2A), toPx(g2B), opStroke);
         }
@@ -2513,7 +2721,7 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
     outX /= outMag;
     outY /= outMag;
     final extraOut = idx < wallFrames.length
-        ? wallFrames[idx].thicknessM * scale + 28.0
+        ? wallFrames[idx].averageThicknessM * scale + 28.0
         : 34.0;
     final lx = mx + outX * extraOut;
     final ly = my + outY * extraOut;
@@ -2568,7 +2776,7 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
         ..strokeWidth = 2,
     );
     paintText(
-      'V${idx + 1}',
+      vertexPointLabel(idx),
       p,
       const TextStyle(
         color: Colors.white,
@@ -2637,4 +2845,438 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
   final bd = await img.toByteData(format: ui.ImageByteFormat.png);
   return bd?.buffer.asUint8List();
 }
+
+OpeningJambProfile addJambVertex(
+  OpeningJambProfile profile,
+  bool isLeft,
+  OpeningGridPoint pt,
+) {
+  final list = isLeft ? [...profile.leftVertices] : [...profile.rightVertices];
+  if (list.isNotEmpty) {
+    final last = list.last;
+    if ((last.x - pt.x).abs() < 1e-4 && (last.y - pt.y).abs() < 1e-4) {
+      return profile;
+    }
+  }
+  list.add(pt);
+  return isLeft
+      ? profile.copyWith(leftVertices: list)
+      : profile.copyWith(rightVertices: list);
+}
+
+OpeningJambProfile moveJambVertex(
+  OpeningJambProfile profile,
+  bool isLeft,
+  int index,
+  OpeningGridPoint pt,
+) {
+  final list = isLeft ? [...profile.leftVertices] : [...profile.rightVertices];
+  if (index < 0 || index >= list.length) return profile;
+  list[index] = pt;
+  return isLeft
+      ? profile.copyWith(leftVertices: list)
+      : profile.copyWith(rightVertices: list);
+}
+
+OpeningJambProfile removeJambVertexAt(
+  OpeningJambProfile profile,
+  bool isLeft,
+  int index,
+) {
+  final list = isLeft ? [...profile.leftVertices] : [...profile.rightVertices];
+  if (index < 0 || index >= list.length) return profile;
+  final oldSegMap =
+      isLeft ? profile.leftSegmentMeasures : profile.rightSegmentMeasures;
+  final oldLen = list.length;
+  list.removeAt(index);
+
+  final nextSegMap = <String, String>{};
+  for (final e in oldSegMap.entries) {
+    final sIdx = int.tryParse(e.key);
+    if (sIdx == null || e.value.trim().isEmpty) continue;
+    if (index == oldLen - 1) {
+      // Last vertex removed: drop final segment only.
+      if (sIdx < oldLen - 2) {
+        nextSegMap['$sIdx'] = e.value;
+      }
+    } else if (index == 0) {
+      // First vertex removed: drop segment 0 and shift others down by 1.
+      if (sIdx > 0) {
+        nextSegMap['${sIdx - 1}'] = e.value;
+      }
+    } else {
+      // Interior vertex removed: drop segments adjacent to vertex (index-1 and index)
+      // and shift segments strictly after down by 1.
+      if (sIdx < index - 1) {
+        nextSegMap['$sIdx'] = e.value;
+      } else if (sIdx > index) {
+        nextSegMap['${sIdx - 1}'] = e.value;
+      }
+    }
+  }
+
+  final nextSpans = <OpeningCrossSpan>[];
+  for (final sp in profile.crossSpans) {
+    final sideIdx = isLeft ? sp.leftVertexIndex : sp.rightVertexIndex;
+    if (sideIdx == index) continue;
+    final shifted = sideIdx > index ? sideIdx - 1 : sideIdx;
+    nextSpans.add(isLeft
+        ? sp.copyWith(leftVertexIndex: shifted)
+        : sp.copyWith(rightVertexIndex: shifted));
+  }
+
+  return isLeft
+      ? profile.copyWith(
+          leftVertices: list,
+          leftSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        )
+      : profile.copyWith(
+          rightVertices: list,
+          rightSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        );
+}
+
+OpeningJambProfile undoLastJambVertex(OpeningJambProfile profile, bool isLeft) {
+  final len = isLeft ? profile.leftVertices.length : profile.rightVertices.length;
+  if (len <= 0) return profile;
+  return removeJambVertexAt(profile, isLeft, len - 1);
+}
+
+OpeningJambProfile setJambSegmentMeasure(
+  OpeningJambProfile profile,
+  bool isLeft,
+  int segIndex,
+  String value,
+) {
+  final clean = value.trim();
+  final nextMap = Map<String, String>.from(
+    isLeft ? profile.leftSegmentMeasures : profile.rightSegmentMeasures,
+  );
+  if (clean.isEmpty) {
+    nextMap.remove('$segIndex');
+  } else {
+    nextMap['$segIndex'] = clean;
+  }
+  return isLeft
+      ? profile.copyWith(leftSegmentMeasures: nextMap)
+      : profile.copyWith(rightSegmentMeasures: nextMap);
+}
+
+OpeningJambProfile upsertJambCrossSpan(
+  OpeningJambProfile profile,
+  OpeningCrossSpan span,
+) {
+  final list = [...profile.crossSpans];
+  final idx = list.indexWhere((c) => c.id == span.id);
+  if (idx >= 0) {
+    list[idx] = span;
+  } else {
+    list.add(span);
+  }
+  return profile.copyWith(crossSpans: list);
+}
+
+OpeningJambProfile removeJambCrossSpan(
+  OpeningJambProfile profile,
+  String spanId,
+) {
+  return profile.copyWith(
+    crossSpans: profile.crossSpans.where((c) => c.id != spanId).toList(),
+  );
+}
+
+Future<Uint8List?> renderOpeningJambProfilePng(
+  WallOpening opening,
+  String roomName,
+  String wallCode,
+) async {
+  final jp = opening.jambProfile;
+  if (jp == null || !jp.isNotEmpty) return null;
+
+  const width = 1000.0;
+  const height = 780.0;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  canvas.drawRect(
+    const Rect.fromLTWH(0, 0, width, height),
+    Paint()..color = const Color(0xFFFFFFFF),
+  );
+
+  void paintText(
+    String text,
+    Offset pos,
+    TextStyle style, {
+    bool centerOrigin = false,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final off = centerOrigin
+        ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2)
+        : pos;
+    tp.paint(canvas, off);
+  }
+
+  // Header
+  canvas.drawRect(
+    const Rect.fromLTWH(0, 0, width, 68),
+    Paint()..color = const Color(0xFF1E293B),
+  );
+  paintText(
+    'SAGOMA LUCE ${opening.label} — $roomName ($wallCode)',
+    const Offset(24, 16),
+    const TextStyle(
+      color: Color(0xFFFFFFFF),
+      fontSize: 20,
+      fontWeight: FontWeight.w800,
+    ),
+  );
+  paintText(
+    'Spalla SX (Blu): ${jp.leftVertices.length} pt  ·  Spalla DX (Arancio): ${jp.rightVertices.length} pt  ·  Quote luce/diag: ${jp.crossSpans.length}  ·  Unità: ${jp.unit}',
+    const Offset(24, 42),
+    const TextStyle(
+      color: Color(0xFFCBD5E1),
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    ),
+  );
+
+  const canvasRect = Rect.fromLTWH(40, 92, width - 80, height - 166);
+  canvas.drawRect(canvasRect, Paint()..color = const Color(0xFFF8FAFC));
+  canvas.drawRect(
+    canvasRect,
+    Paint()
+      ..color = const Color(0xFFCBD5E1)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5,
+  );
+
+  // Compute grid bounds from vertices
+  final allPts = [...jp.leftVertices, ...jp.rightVertices];
+  double minX = 0, maxX = 12, minY = 0, maxY = 12;
+  if (allPts.isNotEmpty) {
+    minX = allPts.map((p) => p.x).reduce(math.min) - 2;
+    maxX = allPts.map((p) => p.x).reduce(math.max) + 2;
+    minY = allPts.map((p) => p.y).reduce(math.min) - 2;
+    maxY = allPts.map((p) => p.y).reduce(math.max) + 2;
+    if (maxX - minX < 6) {
+      final cx = (minX + maxX) * 0.5;
+      minX = cx - 3;
+      maxX = cx + 3;
+    }
+    if (maxY - minY < 6) {
+      final cy = (minY + maxY) * 0.5;
+      minY = cy - 3;
+      maxY = cy + 3;
+    }
+  }
+
+  final cellPx = math.min(
+    (canvasRect.width - 40) / math.max(1.0, maxX - minX),
+    (canvasRect.height - 40) / math.max(1.0, maxY - minY),
+  );
+  final cxGrid = (minX + maxX) * 0.5;
+  final cyGrid = (minY + maxY) * 0.5;
+  Offset toPx(OpeningGridPoint p) => Offset(
+        canvasRect.center.dx + (p.x - cxGrid) * cellPx,
+        canvasRect.center.dy + (p.y - cyGrid) * cellPx,
+      );
+
+  // Grid lines
+  final gridPaint = Paint()
+    ..color = const Color(0xFFE2E8F0)
+    ..strokeWidth = 1.0;
+  for (int gx = minX.floor(); gx <= maxX.ceil(); gx++) {
+    final xPx = canvasRect.center.dx + (gx - cxGrid) * cellPx;
+    if (xPx >= canvasRect.left && xPx <= canvasRect.right) {
+      canvas.drawLine(
+        Offset(xPx, canvasRect.top),
+        Offset(xPx, canvasRect.bottom),
+        gridPaint,
+      );
+    }
+  }
+  for (int gy = minY.floor(); gy <= maxY.ceil(); gy++) {
+    final yPx = canvasRect.center.dy + (gy - cyGrid) * cellPx;
+    if (yPx >= canvasRect.top && yPx <= canvasRect.bottom) {
+      canvas.drawLine(
+        Offset(canvasRect.left, yPx),
+        Offset(canvasRect.right, yPx),
+        gridPaint,
+      );
+    }
+  }
+
+  // Orientation labels INTERNO / ESTERNO
+  paintText(
+    'INTERNO',
+    Offset(canvasRect.center.dx, canvasRect.top + 18),
+    const TextStyle(
+      color: Color(0xFF475569),
+      fontSize: 13,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.8,
+    ),
+    centerOrigin: true,
+  );
+  paintText(
+    'ESTERNO',
+    Offset(canvasRect.center.dx, canvasRect.bottom - 18),
+    const TextStyle(
+      color: Color(0xFF475569),
+      fontSize: 13,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.8,
+    ),
+    centerOrigin: true,
+  );
+
+  void drawMeasureBadge(Offset pos, String txt, Color borderColor, Color textColor) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: txt,
+        style: TextStyle(
+          color: textColor,
+          fontSize: 12,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final rect = Rect.fromCenter(
+      center: pos,
+      width: tp.width + 12,
+      height: tp.height + 6,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(5)),
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(5)),
+      Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    tp.paint(canvas, Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2));
+  }
+
+  // Dashed cross spans
+  final dashPaint = Paint()
+    ..color = const Color(0xFF0F766E)
+    ..strokeWidth = 2.0
+    ..style = PaintingStyle.stroke;
+  for (final sp in jp.crossSpans) {
+    if (sp.leftVertexIndex < 0 ||
+        sp.leftVertexIndex >= jp.leftVertices.length ||
+        sp.rightVertexIndex < 0 ||
+        sp.rightVertexIndex >= jp.rightVertices.length) {
+      continue;
+    }
+    final pA = toPx(jp.leftVertices[sp.leftVertexIndex]);
+    final pB = toPx(jp.rightVertices[sp.rightVertexIndex]);
+    final d = (pB - pA).distance;
+    if (d > 1) {
+      final dir = (pB - pA) / d;
+      double cur = 0.0;
+      while (cur < d) {
+        final end = math.min(d, cur + 8.0);
+        canvas.drawLine(pA + dir * cur, pA + dir * end, dashPaint);
+        cur += 14.0;
+      }
+      final mid = Offset((pA.dx + pB.dx) * 0.5, (pA.dy + pB.dy) * 0.5);
+      final txt = sp.measure.trim().isNotEmpty
+          ? '${sp.label}: ${sp.measure} ${sp.unit}'
+          : sp.label;
+      drawMeasureBadge(mid, txt, const Color(0xFF0F766E), const Color(0xFF0F766E));
+    }
+  }
+
+  void drawPolylineSide(
+    List<OpeningGridPoint> verts,
+    Map<String, String> segs,
+    Color color,
+  ) {
+    if (verts.isEmpty) return;
+    final linePaint = Paint()
+      ..color = color
+      ..strokeWidth = 3.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    for (int i = 0; i < verts.length - 1; i++) {
+      final a = toPx(verts[i]);
+      final b = toPx(verts[i + 1]);
+      canvas.drawLine(a, b, linePaint);
+      final m = segs['$i']?.trim() ?? '';
+      if (m.isNotEmpty) {
+        final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+        drawMeasureBadge(mid, '$m ${jp.unit}', color, color);
+      }
+    }
+
+    for (int i = 0; i < verts.length; i++) {
+      final p = toPx(verts[i]);
+      canvas.drawCircle(p, 9.5, Paint()..color = color);
+      canvas.drawCircle(
+        p,
+        9.5,
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+      paintText(
+        'P${i + 1}',
+        p - const Offset(0, 18),
+        TextStyle(
+          color: color,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+        ),
+        centerOrigin: true,
+      );
+    }
+  }
+
+  drawPolylineSide(
+    jp.leftVertices,
+    jp.leftSegmentMeasures,
+    const Color(0xFF2563EB),
+  );
+  drawPolylineSide(
+    jp.rightVertices,
+    jp.rightSegmentMeasures,
+    const Color(0xFFEA580C),
+  );
+
+  // Footer notes
+  canvas.drawRect(
+    const Rect.fromLTWH(0, height - 56, width, 56),
+    Paint()..color = const Color(0xFFF1F5F9),
+  );
+  paintText(
+    jp.notes.trim().isNotEmpty
+        ? 'Note sagoma: ${jp.notes.trim()}'
+        : 'Rilievo Sagoma Luce (Spallette / Sguinci / Trombature) — Rilievo Disto',
+    const Offset(24, height - 35),
+    const TextStyle(
+      color: Color(0xFF334155),
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    ),
+  );
+
+  final pic = recorder.endRecording();
+  final img = await pic.toImage(width.toInt(), height.toInt());
+  final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+  return bd?.buffer.asUint8List();
+}
+
 

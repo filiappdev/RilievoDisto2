@@ -854,7 +854,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                             icon: Icon(Icons.radar_outlined),
                             selectedIcon:
                                 Icon(Icons.radar, color: Color(0xFFE30613)),
-                            label: 'Capisaldi',
+                            label: 'Triangolazioni',
                           ),
                         NavigationDestination(
                           icon: const Icon(Icons.table_chart_outlined),

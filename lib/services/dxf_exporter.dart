@@ -217,10 +217,7 @@ List<List<Point2D>> _buildInterruptedWallPolylinesDxf(
 
   ({Point2D inner, Point2D outer}) pointAlong(OutwardWallFrame f, double d) {
     final inner = Point2D(f.innerA.x + f.ux * d, f.innerA.y + f.uy * d);
-    final outer = Point2D(
-      inner.x + f.outX * f.thicknessM,
-      inner.y + f.outY * f.thicknessM,
-    );
+    final outer = f.outerPointAtM(d);
     return (inner: inner, outer: outer);
   }
 
@@ -270,10 +267,12 @@ _PlacedRoomExportItem _buildRoomExportItem(
   RoomPlanPlacement placement,
 ) {
   final solved = solveRoomPolygon(room);
-  final thicknesses = room.walls
-      .map((w) => parseNumericMeasureM(w.thicknessM) ?? double.parse(defaultWallThicknessM))
-      .toList();
-  final framesLocal = computeOutwardEdgeFrames(solved.vertices, thicknesses);
+  final thickLists = extractRoomWallThicknesses(room);
+  final framesLocal = computeOutwardEdgeFrames(
+    solved.vertices,
+    thickLists.startM,
+    wallEndThicknessesM: thickLists.endM,
+  );
   final n = solved.vertices.isEmpty ? 1 : solved.vertices.length;
   final pivot = Point2D(
     solved.vertices.fold<double>(0, (s, p) => s + p.x) / n,
@@ -298,6 +297,7 @@ _PlacedRoomExportItem _buildRoomExportItem(
       outerB: _rotatePointWorld(f.outerB, pivot, trans, cosA, sinA),
       lengthM: f.lengthM,
       thicknessM: f.thicknessM,
+      endThicknessM: f.endThicknessM,
       ux: uRot.x,
       uy: uRot.y,
       outX: outRot.x,
@@ -597,15 +597,14 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
         );
 
         for (final op in resolveWallOpeningsForRender(wall, f.lengthM)) {
-          final t = f.thicknessM;
           final w = op.widthM;
           final start = op.offsetM;
           final end = start + w;
 
           final iStartW = Point2D(f.innerA.x + f.ux * start, f.innerA.y + f.uy * start);
           final iEndW = Point2D(f.innerA.x + f.ux * end, f.innerA.y + f.uy * end);
-          final oStartW = Point2D(iStartW.x + f.outX * t, iStartW.y + f.outY * t);
-          final oEndW = Point2D(iEndW.x + f.outX * t, iEndW.y + f.outY * t);
+          final oStartW = f.outerPointAtM(start);
+          final oEndW = f.outerPointAtM(end);
 
           final iStart = _worldToDxf(iStartW, shiftX, shiftY);
           final iEnd = _worldToDxf(iEndW, shiftX, shiftY);
@@ -623,12 +622,12 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
               col,
               openingsLayer,
               _worldToDxf(
-                Point2D(iStartW.x + f.outX * (t * 0.42), iStartW.y + f.outY * (t * 0.42)),
+                f.wallPointAtFraction(start, 0.42),
                 shiftX,
                 shiftY,
               ),
               _worldToDxf(
-                Point2D(iEndW.x + f.outX * (t * 0.42), iEndW.y + f.outY * (t * 0.42)),
+                f.wallPointAtFraction(end, 0.42),
                 shiftX,
                 shiftY,
               ),
@@ -637,12 +636,12 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
               col,
               openingsLayer,
               _worldToDxf(
-                Point2D(iStartW.x + f.outX * (t * 0.58), iStartW.y + f.outY * (t * 0.58)),
+                f.wallPointAtFraction(start, 0.58),
                 shiftX,
                 shiftY,
               ),
               _worldToDxf(
-                Point2D(iEndW.x + f.outX * (t * 0.58), iEndW.y + f.outY * (t * 0.58)),
+                f.wallPointAtFraction(end, 0.58),
                 shiftX,
                 shiftY,
               ),

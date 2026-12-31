@@ -616,3 +616,206 @@ Future<Uint8List?> renderRowQuotaPlanPng(
   final bd = await img.toByteData(format: ui.ImageByteFormat.png);
   return bd?.buffer.asUint8List();
 }
+
+void drawOpeningPhotoQuotesOverlay(
+  Canvas canvas,
+  Size size,
+  List<OpeningPhotoQuote> quotes, {
+  String? selectedId,
+  double scaleFactor = 1.0,
+}) {
+  for (final q in quotes) {
+    final a = Offset(
+      (q.startXPct / 100.0) * size.width,
+      (q.startYPct / 100.0) * size.height,
+    );
+    final b = Offset(
+      (q.endXPct / 100.0) * size.width,
+      (q.endYPct / 100.0) * size.height,
+    );
+    final qColor = Color(q.colorValue);
+    final isSelected = selectedId != null && q.id == selectedId;
+    final strokeW = (isSelected ? 4.2 : 3.2) * scaleFactor;
+
+    // Dark outline halo so bright lines remain legible on bright or dark photos
+    canvas.drawLine(
+      a,
+      b,
+      Paint()
+        ..color = Colors.black.withAlpha(190)
+        ..strokeWidth = strokeW + 2.6 * scaleFactor
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawLine(
+      a,
+      b,
+      Paint()
+        ..color = qColor
+        ..strokeWidth = strokeW
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Arrowheads / perpendicular ticks at endpoints
+    final delta = b - a;
+    final dist = delta.distance;
+    if (dist > 4.0) {
+      final ux = delta.dx / dist;
+      final uy = delta.dy / dist;
+      final px = -uy;
+      final py = ux;
+      final arrowLen = 11.0 * scaleFactor;
+      final arrowWing = 5.5 * scaleFactor;
+      for (final isStart in [true, false]) {
+        final tip = isStart ? a : b;
+        final dir = isStart ? 1.0 : -1.0;
+        final back = Offset(
+          tip.dx + dir * ux * arrowLen,
+          tip.dy + dir * uy * arrowLen,
+        );
+        final w1 = Offset(
+          back.dx + px * arrowWing,
+          back.dy + py * arrowWing,
+        );
+        final w2 = Offset(
+          back.dx - px * arrowWing,
+          back.dy - py * arrowWing,
+        );
+        final halo = Paint()
+          ..color = Colors.black.withAlpha(195)
+          ..strokeWidth = strokeW + 2.2 * scaleFactor
+          ..strokeCap = StrokeCap.round;
+        final colPaint = Paint()
+          ..color = qColor
+          ..strokeWidth = strokeW
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(tip, w1, halo);
+        canvas.drawLine(tip, w2, halo);
+        canvas.drawLine(tip, w1, colPaint);
+        canvas.drawLine(tip, w2, colPaint);
+      }
+    }
+
+    // Endpoint handles
+    for (final ep in [a, b]) {
+      canvas.drawCircle(
+        ep,
+        (isSelected ? 7.5 : 5.5) * scaleFactor,
+        Paint()..color = Colors.black.withAlpha(200),
+      );
+      canvas.drawCircle(
+        ep,
+        (isSelected ? 5.8 : 4.0) * scaleFactor,
+        Paint()..color = qColor,
+      );
+    }
+
+    // Label + optional note pill
+    final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+    final labelText = q.measureLabel.trim().isNotEmpty
+        ? (q.note.trim().isNotEmpty
+            ? '${q.measureLabel.trim()} · ${q.note.trim()}'
+            : q.measureLabel.trim())
+        : (q.note.trim().isNotEmpty ? q.note.trim() : 'Quota');
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: labelText,
+        style: TextStyle(
+          color: qColor,
+          fontSize: 13.0 * scaleFactor,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 2,
+    )..layout(maxWidth: math.max(140.0, size.width * 0.55));
+
+    final boxRect = Rect.fromCenter(
+      center: mid,
+      width: tp.width + 14.0 * scaleFactor,
+      height: tp.height + 8.0 * scaleFactor,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(boxRect, Radius.circular(6.0 * scaleFactor)),
+      Paint()..color = Colors.black.withAlpha(215),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(boxRect, Radius.circular(6.0 * scaleFactor)),
+      Paint()
+        ..color = isSelected ? Colors.white : qColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (isSelected ? 2.2 : 1.4) * scaleFactor,
+    );
+    tp.paint(
+      canvas,
+      Offset(mid.dx - tp.width / 2, mid.dy - tp.height / 2),
+    );
+  }
+}
+
+Future<Uint8List?> renderOpeningAnnotatedPhotoPng(
+  String imagePath,
+  List<OpeningPhotoQuote> quotes, {
+  String notes = '',
+  String title = '',
+}) async {
+  final baseImg = await decodeFileUiImage(imagePath);
+  if (baseImg == null) return null;
+
+  const maxSide = 1280.0;
+  final srcW = baseImg.width.toDouble();
+  final srcH = baseImg.height.toDouble();
+  final scale = math.min(1.0, maxSide / math.max(srcW, srcH));
+  final imgW = math.max(1, (srcW * scale).round());
+  final imgH = math.max(1, (srcH * scale).round());
+  final hasFooter = notes.trim().isNotEmpty || title.trim().isNotEmpty;
+  final footerH = hasFooter ? 68 : 0;
+  final outH = imgH + footerH;
+
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawImageRect(
+    baseImg,
+    Rect.fromLTWH(0, 0, srcW, srcH),
+    Rect.fromLTWH(0, 0, imgW.toDouble(), imgH.toDouble()),
+    Paint()..filterQuality = FilterQuality.high,
+  );
+
+  final sf = math.max(1.0, math.min(imgW, imgH) / 720.0);
+  drawOpeningPhotoQuotesOverlay(
+    canvas,
+    Size(imgW.toDouble(), imgH.toDouble()),
+    quotes,
+    scaleFactor: sf,
+  );
+
+  if (hasFooter) {
+    canvas.drawRect(
+      Rect.fromLTWH(0, imgH.toDouble(), imgW.toDouble(), footerH.toDouble()),
+      Paint()..color = const Color(0xFF0F172A),
+    );
+    final footerStr = [
+      if (title.trim().isNotEmpty) title.trim(),
+      if (notes.trim().isNotEmpty) 'Note: ${notes.trim()}',
+    ].join('  ·  ');
+    final tp = TextPainter(
+      text: TextSpan(
+        text: footerStr,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 15.0 * sf,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 2,
+    )..layout(maxWidth: imgW.toDouble() - 32);
+    tp.paint(canvas, Offset(16, imgH + (footerH - tp.height) / 2));
+  }
+
+  final pic = recorder.endRecording();
+  final img = await pic.toImage(imgW, outH);
+  final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+  return bd?.buffer.asUint8List();
+}
+

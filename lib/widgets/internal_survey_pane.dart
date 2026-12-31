@@ -1705,7 +1705,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
-                        labelText: 'Spessore ${activeWall.code} (m)',
+                        labelText: activeWall.hasVariableThickness
+                            ? 'Sp. inizio ${activeWall.code} (→${activeWall.effectiveEndThicknessM}m)'
+                            : 'Spessore ${activeWall.code} (m)',
                         hintText: '0.30',
                         isDense: true,
                         border: const OutlineInputBorder(),
@@ -2175,6 +2177,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                     builder: (_) => ScaledPlanEditorModal(
                       room: activeRoom,
                       isClosed: widget.isClosed,
+                      distoModel: widget.distoModel,
                       onSaveRoom: _updateRoom,
                       onUnlockProject: widget.onUnlockProject,
                     ),

@@ -49,12 +49,12 @@ class DistoLcdBounds {
   /// - soft-key bar:   ~88% .. 95% (< | DIST | >)
   /// Added slight tilt margin so ±8° angled shots keep every digit intact.
   DistoLcdBounds get activeReadingBand {
-    final y0 = (top + height * 0.57).clamp(0.0, 0.96).toDouble();
-    final y1 = (top + height * 0.89)
+    final y0 = (top + height * 0.55).clamp(0.0, 0.96).toDouble();
+    final y1 = (top + height * 0.94)
         .clamp(math.min(1.0, y0 + 0.06), 1.0)
         .toDouble();
-    final x0 = (left - width * 0.03).clamp(0.0, 0.90).toDouble();
-    final x1 = (right + width * 0.03)
+    final x0 = (left - width * 0.04).clamp(0.0, 0.90).toDouble();
+    final x1 = (right + width * 0.04)
         .clamp(math.min(1.0, x0 + 0.10), 1.0)
         .toDouble();
     return DistoLcdBounds(left: x0, top: y0, right: x1, bottom: y1);
@@ -167,17 +167,22 @@ class _MergedLine {
 class DistoOcrParser {
   static final RegExp _clockRe = RegExp(r'\b\d{1,2}:\d{2}\b');
   static final RegExp _degreeRe = RegExp(r'[°º]|\bdeg\b', caseSensitive: false);
+  static final RegExp _negativeTiltRe = RegExp(r'^[-−]\s*\d');
   static final RegExp _bezelNoiseRe = RegExp(
-    r'\b(leica|disto|dist|classic|clear|off|on|ft|in|mm)\b|d5',
+    r'\b(leica|disto|dist|classic|clear|off|on|timer|menu|ft|in)\b|d5|^mm$',
     caseSensitive: false,
   );
   static final RegExp _navGlyphRe = RegExp(r'^[<>|+\-×x=÷f±_\/\\.\s]+$', caseSensitive: false);
   static final RegExp _standaloneUnitMRe = RegExp(
-    r'^(m|rn|nn|m\.?)$',
+    r'^(m|mm|rn|nn|rm|nm|m\.?)$',
     caseSensitive: false,
   );
   static final RegExp _trailingUnitMRe = RegExp(
-    r'\s*(m|rn|nn)\s*$',
+    r'\s*(?:mm|rn|nn|rm|nm|m\.?)\s*$',
+    caseSensitive: false,
+  );
+  static final RegExp _trailingDigitTailRe = RegExp(
+    r'^[.,·•]?\s*[0-9OoQDIl|!SsBZzGgq]{1,4}\s*(?:mm|rn|nn|rm|nm|m\.?)?$',
     caseSensitive: false,
   );
   static final RegExp _strictDecimalRe =
@@ -223,7 +228,9 @@ class DistoOcrParser {
       final lower = t.toLowerCase();
       final relY = (l.centerY - minTextY) / textSpan;
 
-      final isStatus = _clockRe.hasMatch(t) || _degreeRe.hasMatch(t);
+      final isStatus = _clockRe.hasMatch(t) ||
+          _degreeRe.hasMatch(t) ||
+          _negativeTiltRe.hasMatch(t);
       if (isStatus && relY <= 0.45) {
         statusBottomY = statusBottomY == null
             ? l.bottom
@@ -262,6 +269,7 @@ class DistoOcrParser {
 
       if (_clockRe.hasMatch(t) ||
           _degreeRe.hasMatch(t) ||
+          _negativeTiltRe.hasMatch(t) ||
           _bezelNoiseRe.hasMatch(t) ||
           _navGlyphRe.hasMatch(t)) {
         continue;
@@ -551,8 +559,9 @@ class DistoOcrParser {
     );
   }
 
-  /// Detects the bright neutral white/light-gray LCD rectangle inside the
-  /// black DISTO D5 bezel using fast downsampled row/column projection.
+  /// Detects the LCD rectangle inside the black DISTO D5 bezel using fast
+  /// downsampled row/column projection. Supports both bright white/light-gray
+  /// LCDs and dark-slate white-text D5 measurement displays.
   static DistoLcdBounds? detectLcdBounds(
     Uint8List rgba,
     int width,
@@ -565,9 +574,53 @@ class DistoOcrParser {
     final step = math.max(1, math.min(width, height) ~/ 160);
     final gw = (width + step - 1) ~/ step;
     final gh = (height + step - 1) ~/ step;
-    final rowBright = List<int>.filled(gh, 0);
 
-    bool isLcdBg(int idx) {
+    DistoLcdBounds? scanWithPredicate(
+      bool Function(int idx) pred, {
+      required double minRowFrac,
+      required double minHeightFrac,
+      required double minColFrac,
+      required double minWidthFrac,
+    }) {
+      final rowHits = List<int>.filled(gh, 0);
+      for (int gy = 0; gy < gh; gy++) {
+        final y = math.min(height - 1, gy * step);
+        final rowOffset = y * width * 4;
+        int cnt = 0;
+        for (int gx = 0; gx < gw; gx++) {
+          final x = math.min(width - 1, gx * step);
+          if (pred(rowOffset + x * 4)) cnt++;
+        }
+        rowHits[gy] = cnt;
+      }
+
+      final ySpan = _longestSpanAbove(rowHits, (gw * minRowFrac).round());
+      if (ySpan.$2 - ySpan.$1 < (gh * minHeightFrac).round()) return null;
+
+      final colHits = List<int>.filled(gw, 0);
+      for (int gy = ySpan.$1; gy < ySpan.$2; gy++) {
+        final y = math.min(height - 1, gy * step);
+        final rowOffset = y * width * 4;
+        for (int gx = 0; gx < gw; gx++) {
+          final x = math.min(width - 1, gx * step);
+          if (pred(rowOffset + x * 4)) colHits[gx]++;
+        }
+      }
+
+      final lcdGh = math.max(1, ySpan.$2 - ySpan.$1);
+      final xSpan =
+          _longestSpanAbove(colHits, (lcdGh * minColFrac).round());
+      if (xSpan.$2 - xSpan.$1 < (gw * minWidthFrac).round()) return null;
+
+      return DistoLcdBounds(
+        left: (xSpan.$1 * step / width).clamp(0.0, 1.0),
+        top: (ySpan.$1 * step / height).clamp(0.0, 1.0),
+        right: (xSpan.$2 * step / width).clamp(0.0, 1.0),
+        bottom: (ySpan.$2 * step / height).clamp(0.0, 1.0),
+      );
+    }
+
+    bool isBrightLcdBg(int idx) {
       final r = rgba[idx];
       final g = rgba[idx + 1];
       final b = rgba[idx + 2];
@@ -578,39 +631,34 @@ class DistoOcrParser {
       return lum > 168 && sat < 58;
     }
 
-    for (int gy = 0; gy < gh; gy++) {
-      final y = math.min(height - 1, gy * step);
-      final rowOffset = y * width * 4;
-      int cnt = 0;
-      for (int gx = 0; gx < gw; gx++) {
-        final x = math.min(width - 1, gx * step);
-        if (isLcdBg(rowOffset + x * 4)) cnt++;
-      }
-      rowBright[gy] = cnt;
+    final bright = scanWithPredicate(
+      isBrightLcdBg,
+      minRowFrac: 0.28,
+      minHeightFrac: 0.18,
+      minColFrac: 0.45,
+      minWidthFrac: 0.20,
+    );
+    if (bright != null) return bright;
+
+    // Fallback for dark-slate Leica DISTO D5 LCDs (bright top bar + dark-gray
+    // measurement panel surrounded by black/yellow bezel and colorful surroundings).
+    bool isDarkThemeD5Lcd(int idx) {
+      final r = rgba[idx];
+      final g = rgba[idx + 1];
+      final b = rgba[idx + 2];
+      final lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      final maxC = math.max(r, math.max(g, b));
+      final minC = math.min(r, math.min(g, b));
+      final sat = maxC - minC;
+      return lum >= 50 && lum <= 248 && sat <= 34;
     }
 
-    final ySpan = _longestSpanAbove(rowBright, (gw * 0.28).round());
-    if (ySpan.$2 - ySpan.$1 < (gh * 0.18).round()) return null;
-
-    final colBright = List<int>.filled(gw, 0);
-    for (int gy = ySpan.$1; gy < ySpan.$2; gy++) {
-      final y = math.min(height - 1, gy * step);
-      final rowOffset = y * width * 4;
-      for (int gx = 0; gx < gw; gx++) {
-        final x = math.min(width - 1, gx * step);
-        if (isLcdBg(rowOffset + x * 4)) colBright[gx]++;
-      }
-    }
-
-    final lcdGh = math.max(1, ySpan.$2 - ySpan.$1);
-    final xSpan = _longestSpanAbove(colBright, (lcdGh * 0.45).round());
-    if (xSpan.$2 - xSpan.$1 < (gw * 0.20).round()) return null;
-
-    return DistoLcdBounds(
-      left: (xSpan.$1 * step / width).clamp(0.0, 1.0),
-      top: (ySpan.$1 * step / height).clamp(0.0, 1.0),
-      right: (xSpan.$2 * step / width).clamp(0.0, 1.0),
-      bottom: (ySpan.$2 * step / height).clamp(0.0, 1.0),
+    return scanWithPredicate(
+      isDarkThemeD5Lcd,
+      minRowFrac: 0.24,
+      minHeightFrac: 0.18,
+      minColFrac: 0.45,
+      minWidthFrac: 0.20,
     );
   }
 
@@ -685,9 +733,11 @@ class DistoOcrParser {
     );
   }
 
-  /// Fast contrast enhancement tailored per display technology before Pass 2 OCR:
+  /// Fast contrast enhancement tailored per display technology before Pass 2/3 OCR:
   /// - **DISTO D5**: Grayscale percentile stretch (p5..p95) removes glare and
-  ///   blue LCD tint.
+  ///   blue LCD tint; automatically inverts dark-background LCDs (white digits
+  ///   on slate gray) into black digits on white to match ML Kit training & the
+  ///   white quiet zone border.
   /// - **DISTO Classic**: Green-channel extraction + fast row-background
   ///   illumination flattening + strong p5..p95 stretch expands the ~45-level
   ///   olive reflective LCD haze into crisp black 7-segment digits on white.
@@ -695,8 +745,9 @@ class DistoOcrParser {
     Uint8List rgba,
     int width,
     int height,
-    DistoModel model,
-  ) {
+    DistoModel model, {
+    double? contrastOverride,
+  }) {
     final totalPixels = width * height;
     if (totalPixels == 0 || rgba.length < totalPixels * 4) return rgba;
 
@@ -750,36 +801,43 @@ class DistoOcrParser {
       }
     }
 
-    // Compute 5th and 95th percentile for glare/shadow-immune stretching.
+    // Compute 5th, 50th (median), and 95th percentile for glare/theme-aware stretching.
     int lowCut = 0;
+    int medianLum = 128;
     int highCut = 255;
     int acc = 0;
     final lowTarget = (totalPixels * 0.05).round();
+    final midTarget = (totalPixels * 0.50).round();
     final highTarget = (totalPixels * 0.95).round();
+    bool gotLow = false;
+    bool gotMid = false;
     for (int v = 0; v < 256; v++) {
       acc += hist[v];
-      if (acc >= lowTarget) {
+      if (!gotLow && acc >= lowTarget) {
         lowCut = v;
-        break;
+        gotLow = true;
       }
-    }
-    acc = 0;
-    for (int v = 0; v < 256; v++) {
-      acc += hist[v];
+      if (!gotMid && acc >= midTarget) {
+        medianLum = v;
+        gotMid = true;
+      }
       if (acc >= highTarget) {
         highCut = v;
         break;
       }
     }
 
+    final invertDarkBg = model == DistoModel.d5 && medianLum < 128;
     final range = math.max(20, highCut - lowCut).toDouble();
-    final contrast = model == DistoModel.classic ? 1.85 : 1.42;
+    final contrast =
+        contrastOverride ?? (model == DistoModel.classic ? 1.85 : 1.52);
 
     for (int p = 0; p < totalPixels; p++) {
       final i = p * 4;
       final norm = ((signal[p] - lowCut) / range).clamp(0.0, 1.0);
       final boosted = (((norm - 0.5) * contrast) + 0.5).clamp(0.0, 1.0);
-      final g = (boosted * 255.0).round();
+      final rawG = (boosted * 255.0).round();
+      final g = invertDarkBg ? (255 - rawG) : rawG;
       out[i] = g;
       out[i + 1] = g;
       out[i + 2] = g;
@@ -811,47 +869,100 @@ class DistoOcrParser {
   }
 
   static List<_MergedLine> _mergeStandaloneUnitM(List<OcrTextLine> lines) {
-    final unitBoxes = <OcrTextLine>[];
-    final mainBoxes = <OcrTextLine>[];
+    final sorted = [...lines]..sort((a, b) => a.left.compareTo(b.left));
+    final consumed = List<bool>.filled(sorted.length, false);
+    final merged = <_MergedLine>[];
 
-    for (final l in lines) {
-      final clean = l.text.trim();
-      if (_standaloneUnitMRe.hasMatch(clean)) {
-        unitBoxes.add(l);
-      } else {
-        mainBoxes.add(l);
+    bool looksLikeNumericPrefix(String raw) {
+      final t = raw.trim();
+      if (t.isEmpty) return false;
+      if (_clockRe.hasMatch(t) ||
+          _degreeRe.hasMatch(t) ||
+          _negativeTiltRe.hasMatch(t) ||
+          _bezelNoiseRe.hasMatch(t) ||
+          _navGlyphRe.hasMatch(t) ||
+          _standaloneUnitMRe.hasMatch(t)) {
+        return false;
       }
+      return RegExp(r'[0-9]').hasMatch(t);
     }
 
-    final merged = <_MergedLine>[];
-    for (final l in mainBoxes) {
-      bool matchedUnit = false;
-      double right = l.right;
-      double bottom = l.bottom;
-      double top = l.top;
+    for (int i = 0; i < sorted.length; i++) {
+      if (consumed[i]) continue;
+      final base = sorted[i];
+      if (_standaloneUnitMRe.hasMatch(base.text.trim())) {
+        continue;
+      }
 
-      for (final u in unitBoxes) {
-        final dx = u.left - l.right;
-        final dy = (u.centerY - l.centerY).abs();
-        final maxDx = l.height * 2.2;
-        final maxDy = l.height * 0.55;
-        if (dx >= -l.height * 0.35 && dx <= maxDx && dy <= maxDy) {
-          matchedUnit = true;
-          right = math.max(right, u.right);
-          top = math.min(top, u.top);
-          bottom = math.max(bottom, u.bottom);
-          break;
+      var curText = base.text;
+      var curLeft = base.left;
+      var curTop = base.top;
+      var curRight = base.right;
+      var curBottom = base.bottom;
+      var hasUnitM = _trailingUnitMRe.hasMatch(curText.trim());
+
+      if (looksLikeNumericPrefix(curText)) {
+        bool extended = true;
+        while (extended) {
+          extended = false;
+          final curH = math.max(1.0, curBottom - curTop);
+          final curCy = (curTop + curBottom) * 0.5;
+          for (int j = 0; j < sorted.length; j++) {
+            if (j == i || consumed[j]) continue;
+            final cand = sorted[j];
+            final candClean = cand.text.trim();
+            if (candClean.isEmpty) continue;
+            if (_clockRe.hasMatch(candClean) ||
+                _degreeRe.hasMatch(candClean) ||
+                _bezelNoiseRe.hasMatch(candClean)) {
+              continue;
+            }
+
+            final isUnit = _standaloneUnitMRe.hasMatch(candClean);
+            final isDigitTail = !isUnit &&
+                !hasUnitM &&
+                _trailingDigitTailRe.hasMatch(candClean) &&
+                !_navGlyphRe.hasMatch(candClean);
+            if (!isUnit && !isDigitTail) continue;
+
+            final maxH = math.max(curH, cand.height);
+            final minH = math.min(curH, cand.height);
+            final dx = cand.left - curRight;
+            final dy = (cand.centerY - curCy).abs();
+            final verticalOverlap =
+                math.min(curBottom, cand.bottom) > math.max(curTop, cand.top) - minH * 0.15;
+            final maxDx = isUnit ? maxH * 2.2 : maxH * 1.4;
+            final maxDy = maxH * 0.55;
+
+            if (dx >= -minH * 0.35 && dx <= maxDx && dy <= maxDy && verticalOverlap) {
+              consumed[j] = true;
+              if (isUnit) {
+                hasUnitM = true;
+              } else {
+                curText = '${curText.trimRight()}$candClean';
+                if (_trailingUnitMRe.hasMatch(candClean)) {
+                  hasUnitM = true;
+                }
+              }
+              curLeft = math.min(curLeft, cand.left);
+              curRight = math.max(curRight, cand.right);
+              curTop = math.min(curTop, cand.top);
+              curBottom = math.max(curBottom, cand.bottom);
+              extended = true;
+              break;
+            }
+          }
         }
       }
 
       merged.add(
         _MergedLine(
-          text: l.text,
-          left: l.left,
-          top: top,
-          right: right,
-          bottom: bottom,
-          hasUnitM: matchedUnit,
+          text: curText,
+          left: curLeft,
+          top: curTop,
+          right: curRight,
+          bottom: curBottom,
+          hasUnitM: hasUnitM,
         ),
       );
     }
@@ -945,7 +1056,8 @@ class DistoOcrParser {
       }
     });
     // Require at least 2 agreeing rows, or a single row with 3/4 decimals.
-    if (bestCount >= 2 || (decimals.length == 1 && (bestDec == 3 || bestDec == 4))) {
+    if (bestCount >= 2 ||
+        ((bestDec == 3 || bestDec == 4) && decimals.length <= 2)) {
       return bestDec;
     }
     return null;
@@ -974,15 +1086,18 @@ class DistoOcrParser {
     required OcrTextLine? anchorLine,
   }) {
     if (anchorLine != null) {
-      final padX = anchorLine.width * 0.14;
-      final padY = anchorLine.height * 0.35;
+      // Generous right padding ensures any missed/split 3rd decimal digit
+      // and trailing `m` stay comfortably inside the Pass 2 crop.
+      final padLeft = math.max(anchorLine.width * 0.22, anchorLine.height * 0.70);
+      final padRight = math.max(anchorLine.width * 0.55, anchorLine.height * 1.85);
+      final padY = anchorLine.height * 0.42;
       final top = math.max(statusBottomY ?? 0.0, anchorLine.top - padY);
       final bottom = math.min(softKeyTopY ?? safeH, anchorLine.bottom + padY);
       if (bottom > top + 12) {
         return DistoLcdBounds(
-          left: ((anchorLine.left - padX) / safeW).clamp(0.0, 0.90),
+          left: ((anchorLine.left - padLeft) / safeW).clamp(0.0, 0.90),
           top: (top / safeH).clamp(0.0, 0.90),
-          right: ((anchorLine.right + padX * 1.4) / safeW).clamp(0.10, 1.0),
+          right: ((anchorLine.right + padRight) / safeW).clamp(0.10, 1.0),
           bottom: (bottom / safeH).clamp(0.10, 1.0),
         );
       }

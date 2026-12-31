@@ -172,9 +172,9 @@ class DistoOcrService {
               bottom: 0.56,
             )
           : const DistoLcdBounds(
-              left: 0.12,
-              top: 0.56,
-              right: 0.88,
+              left: 0.10,
+              top: 0.44,
+              right: 0.90,
               bottom: 0.88,
             );
 
@@ -183,10 +183,10 @@ class DistoOcrService {
       final cropW = (cropBounds.width * imgW).ceil().clamp(2, imgW - cropLeft);
       final cropH = (cropBounds.height * imgH).ceil().clamp(2, imgH - cropTop);
 
-      // Upscale tiny crops so ML Kit gets crisp digits (Classic 7-segment
-      // digits in full-device shots can be small and benefit from up to 4x).
-      final minTargetH = model == DistoModel.classic ? 220.0 : 180.0;
-      final maxScale = model == DistoModel.classic ? 4.0 : 2.5;
+      // Upscale tiny crops so ML Kit gets crisp digits (including small
+      // rightmost decimal digits next to bold `m` on dark D5 screens).
+      const minTargetH = 240.0;
+      final maxScale = model == DistoModel.classic ? 4.0 : 3.5;
       final targetScale =
           cropH < minTargetH ? (minTargetH / cropH).clamp(1.0, maxScale) : 1.0;
       final outW = math.max(2, (cropW * targetScale).round());
@@ -224,42 +224,23 @@ class DistoOcrService {
         );
       }
 
+      final cropRawBytes = Uint8List.fromList(cropBd.buffer.asUint8List());
       final enhancedRgba = DistoOcrParser.enhanceCropRgba(
-        Uint8List.fromList(cropBd.buffer.asUint8List()),
+        Uint8List.fromList(cropRawBytes),
         outW,
         outH,
         model,
       );
 
-      // Wrap enhanced crop in a 16px white quiet zone so ML Kit never clips
-      // leading digits or trailing `m` touching the crop border.
-      const pad = 16;
-      final paddedW = outW + pad * 2;
-      final paddedH = outH + pad * 2;
-      final paddedRgba = Uint8List(paddedW * paddedH * 4)..fillRange(0, paddedW * paddedH * 4, 255);
-      for (int y = 0; y < outH; y++) {
-        final srcOff = y * outW * 4;
-        final dstOff = ((y + pad) * paddedW + pad) * 4;
-        paddedRgba.setRange(dstOff, dstOff + outW * 4, enhancedRgba, srcOff);
-      }
-
-      final imm = await ui.ImmutableBuffer.fromUint8List(paddedRgba);
-      final desc = ui.ImageDescriptor.raw(
-        imm,
-        width: paddedW,
-        height: paddedH,
-        pixelFormat: ui.PixelFormat.rgba8888,
+      const pass2Pad = 16;
+      final pngBytes = await _encodePaddedCropPng(
+        enhancedRgba,
+        outW,
+        outH,
+        pass2Pad,
       );
-      final outCodec = await desc.instantiateCodec();
-      final outFrame = await outCodec.getNextFrame();
-      outCodec.dispose();
-      final pngBd =
-          await outFrame.image.toByteData(format: ui.ImageByteFormat.png);
-      outFrame.image.dispose();
-      desc.dispose();
-      imm.dispose();
 
-      if (pngBd == null) {
+      if (pngBytes == null) {
         sw.stop();
         return DistoOcrResult(
           measure: pass1Result.value,
@@ -271,43 +252,70 @@ class DistoOcrService {
       }
 
       final tempDir = await getTemporaryDirectory();
-      tempCropFile = File(
-        '${tempDir.path}/disto_ocr_crop_${DateTime.now().microsecondsSinceEpoch}.png',
-      );
-      await tempCropFile.writeAsBytes(pngBd.buffer.asUint8List(), flush: true);
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      tempCropFile = File('${tempDir.path}/disto_ocr_crop_$stamp.png');
+      await tempCropFile.writeAsBytes(pngBytes, flush: true);
 
       final pass2Recognized =
           await recognizer.processImage(InputImage.fromFilePath(tempCropFile.path));
       final pass2Lines = _toOcrLines(pass2Recognized);
       final pass2Result = DistoOcrParser.parse(
         pass2Lines,
-        imageWidth: paddedW.toDouble(),
-        imageHeight: paddedH.toDouble(),
+        imageWidth: (outW + pass2Pad * 2).toDouble(),
+        imageHeight: (outH + pass2Pad * 2).toDouble(),
         model: model,
       );
 
-      sw.stop();
-      final usePass2 = pass2Result.value != null &&
-          (pass1Result.value == null ||
-              pass2Result.confidence >= pass1Result.confidence ||
-              (pass1Result.expectedDecimals != null &&
-                  pass2Result.value!.contains('.') &&
-                  pass2Result.value!.split('.').last.length ==
-                      pass1Result.expectedDecimals));
+      var bestResult = _pickBetterResult(pass1Result, pass2Result);
 
-      if (usePass2) {
-        return DistoOcrResult(
-          measure: pass2Result.value,
-          confidence: pass2Result.confidence,
-          highConfidence: pass2Result.highConfidence,
-          usedFallbackCrop: true,
-          elapsedMs: sw.elapsedMilliseconds,
-        );
+      // --- PASS 3: High-contrast rescue if 3rd decimal digit is still missing ---
+      File? tempCropFile3;
+      if (bestResult.value == null || _decimalCount(bestResult.value) < 3) {
+        try {
+          final pass3Enhanced = DistoOcrParser.enhanceCropRgba(
+            Uint8List.fromList(cropRawBytes),
+            outW,
+            outH,
+            model,
+            contrastOverride: 2.35,
+          );
+          const pass3Pad = 20;
+          final pass3Png = await _encodePaddedCropPng(
+            pass3Enhanced,
+            outW,
+            outH,
+            pass3Pad,
+          );
+          if (pass3Png != null) {
+            tempCropFile3 = File('${tempDir.path}/disto_ocr_crop3_$stamp.png');
+            await tempCropFile3.writeAsBytes(pass3Png, flush: true);
+            final pass3Recognized = await recognizer
+                .processImage(InputImage.fromFilePath(tempCropFile3.path));
+            final pass3Lines = _toOcrLines(pass3Recognized);
+            final pass3Result = DistoOcrParser.parse(
+              pass3Lines,
+              imageWidth: (outW + pass3Pad * 2).toDouble(),
+              imageHeight: (outH + pass3Pad * 2).toDouble(),
+              model: model,
+            );
+            bestResult = _pickBetterResult(bestResult, pass3Result);
+          }
+        } catch (_) {
+          // Keep bestResult from Pass 1/2 if Pass 3 fails.
+        } finally {
+          if (tempCropFile3 != null) {
+            try {
+              if (await tempCropFile3.exists()) await tempCropFile3.delete();
+            } catch (_) {}
+          }
+        }
       }
+
+      sw.stop();
       return DistoOcrResult(
-        measure: pass1Result.value,
-        confidence: pass1Result.confidence,
-        highConfidence: pass1Result.highConfidence,
+        measure: bestResult.value,
+        confidence: bestResult.confidence,
+        highConfidence: bestResult.highConfidence,
         usedFallbackCrop: true,
         elapsedMs: sw.elapsedMilliseconds,
       );
@@ -327,6 +335,81 @@ class DistoOcrService {
         } catch (_) {}
       }
     }
+  }
+
+  int _decimalCount(String? value) {
+    if (value == null || !value.contains('.')) return 0;
+    return value.split('.').last.length;
+  }
+
+  DistoOcrParseResult _pickBetterResult(
+    DistoOcrParseResult current,
+    DistoOcrParseResult candidate,
+  ) {
+    if (candidate.value == null) return current;
+    if (current.value == null) return candidate;
+
+    final curDec = _decimalCount(current.value);
+    final candDec = _decimalCount(candidate.value);
+
+    // Prefer >= 3 decimal places (Leica DISTO standard mm/0.1mm precision)
+    // and never let a truncated 2-decimal reading overwrite a 3/4-decimal one.
+    if (candDec >= 3 && curDec < 3) return candidate;
+    if (curDec >= 3 && candDec < 3) {
+      if (current.confidence < 0.35 && candidate.confidence > 0.85) {
+        return candidate;
+      }
+      return current;
+    }
+
+    if (current.expectedDecimals != null &&
+        candDec == current.expectedDecimals &&
+        curDec != current.expectedDecimals) {
+      return candidate;
+    }
+    if (candDec > curDec &&
+        candDec <= 4 &&
+        candidate.confidence >= current.confidence - 0.08) {
+      return candidate;
+    }
+    if (candidate.confidence >= current.confidence) {
+      return candidate;
+    }
+    return current;
+  }
+
+  Future<Uint8List?> _encodePaddedCropPng(
+    Uint8List enhancedRgba,
+    int outW,
+    int outH,
+    int pad,
+  ) async {
+    final paddedW = outW + pad * 2;
+    final paddedH = outH + pad * 2;
+    final paddedRgba = Uint8List(paddedW * paddedH * 4)
+      ..fillRange(0, paddedW * paddedH * 4, 255);
+    for (int y = 0; y < outH; y++) {
+      final srcOff = y * outW * 4;
+      final dstOff = ((y + pad) * paddedW + pad) * 4;
+      paddedRgba.setRange(dstOff, dstOff + outW * 4, enhancedRgba, srcOff);
+    }
+
+    final imm = await ui.ImmutableBuffer.fromUint8List(paddedRgba);
+    final desc = ui.ImageDescriptor.raw(
+      imm,
+      width: paddedW,
+      height: paddedH,
+      pixelFormat: ui.PixelFormat.rgba8888,
+    );
+    final outCodec = await desc.instantiateCodec();
+    final outFrame = await outCodec.getNextFrame();
+    outCodec.dispose();
+    final pngBd =
+        await outFrame.image.toByteData(format: ui.ImageByteFormat.png);
+    outFrame.image.dispose();
+    desc.dispose();
+    imm.dispose();
+    return pngBd?.buffer.asUint8List();
   }
 
   List<OcrTextLine> _toOcrLines(RecognizedText recognized) {

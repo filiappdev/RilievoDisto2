@@ -1,5 +1,8 @@
+import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rilievo_disto/models/survey_models.dart';
+import 'package:rilievo_disto/services/external_triangulation.dart';
+import 'package:rilievo_disto/services/internal_geometry.dart';
 
 void main() {
   SurveyProject baseProject() => const SurveyProject(
@@ -98,4 +101,325 @@ void main() {
       expect(clampedMin.planIndex, 1);
     });
   });
+
+  group('Rilievo Interno: diagonali, spessore variabile e parziali', () {
+    test('formatDiagonalLabel usa punti A-B-C-D lineari', () {
+      expect(vertexPointLabel(0), 'A');
+      expect(vertexPointLabel(1), 'B');
+      expect(vertexPointLabel(2), 'C');
+      expect(vertexPointLabel(3), 'D');
+      expect(formatDiagonalLabel(0, 2, 4, 'D1'), 'Diagonale 1: da A a C');
+      expect(formatDiagonalLabel(1, 3, 4, 'D2'), 'Diagonale 2: da B a D');
+      expect(formatDiagonalLabel(0, 2, 4), 'da A a C');
+    });
+
+    test('InternalWall supporta spessore variabile da inizio a fine con JSON round-trip', () {
+      const wall = InternalWall(
+        id: 'w1',
+        code: 'L1',
+        totalLengthM: '4.500',
+        thicknessM: '0.30',
+        endThicknessM: '0.52',
+      );
+      expect(wall.hasVariableThickness, isTrue);
+      expect(wall.effectiveEndThicknessM, '0.52');
+      expect(wall.thicknessSummaryLabel, '0.30→0.52');
+
+      final restored = InternalWall.fromJson(wall.toJson());
+      expect(restored.hasVariableThickness, isTrue);
+      expect(restored.thicknessM, '0.30');
+      expect(restored.endThicknessM, '0.52');
+
+      final constant = restored.copyWith(clearEndThicknessM: true);
+      expect(constant.hasVariableThickness, isFalse);
+      expect(constant.effectiveEndThicknessM, '0.30');
+      expect(constant.thicknessSummaryLabel, '0.30');
+    });
+
+    test('computeOutwardEdgeFrames calcola parete rastremata con spessore variabile', () {
+      const pts = [
+        Point2D(0, 0),
+        Point2D(4, 0),
+        Point2D(4, 3),
+        Point2D(0, 3),
+      ];
+      final frames = computeOutwardEdgeFrames(
+        pts,
+        [0.30, 0.30, 0.30, 0.30],
+        wallEndThicknessesM: [0.60, 0.30, 0.30, 0.30],
+      );
+      expect(frames.length, 4);
+      final l1 = frames.first;
+      expect(l1.isVariableThickness, isTrue);
+      expect(l1.thicknessAtM(0.0), closeTo(0.30, 1e-6));
+      expect(l1.thicknessAtM(2.0), closeTo(0.45, 1e-6));
+      expect(l1.thicknessAtM(4.0), closeTo(0.60, 1e-6));
+      expect(l1.outerPointAtM(0.0).y, closeTo(-0.30, 1e-6));
+      expect(l1.outerPointAtM(4.0).y, closeTo(-0.60, 1e-6));
+    });
+
+    test('syncWallSegmentsFromOpenings aggiorna Verifica misure parziali in automatico', () {
+      const wall = InternalWall(
+        id: 'w_sync',
+        code: 'L1',
+        totalLengthM: '4.500',
+        segments: [
+          WallSegment(
+            id: 'seg_orig',
+            kind: WallSegmentKind.muro,
+            label: 'M1',
+            lengthM: '4.500',
+            notes: 'Nota esistente',
+          ),
+        ],
+        openings: [
+          WallOpening(
+            id: 'op1',
+            kind: OpeningKind.porta,
+            label: 'P1',
+            offsetM: 1.200,
+            widthM: '0.900',
+            heightM: '2.100',
+            sillHeightM: '0.00',
+          ),
+        ],
+      );
+
+      final syncedSegments = syncWallSegmentsFromOpenings(wall);
+      expect(syncedSegments.length, 3);
+      expect(syncedSegments[0].kind, WallSegmentKind.muro);
+      expect(syncedSegments[0].label.startsWith('M1'), isTrue);
+      expect(syncedSegments[0].lengthM, '1.200');
+      expect(syncedSegments[1].kind, WallSegmentKind.apertura);
+      expect(syncedSegments[1].label, 'P1');
+      expect(syncedSegments[1].lengthM, '0.900');
+      expect(syncedSegments[1].openingType, OpeningType.porta);
+      expect(syncedSegments[2].kind, WallSegmentKind.muro);
+      expect(syncedSegments[2].label.startsWith('M2'), isTrue);
+      expect(syncedSegments[2].lengthM, '2.400');
+
+      final updatedWall = wall.copyWith(segments: syncedSegments);
+      final ev = evaluateWallChain(updatedWall);
+      expect(ev.status, WallClosureStatus.ok);
+      expect(ev.deltaMm, 0);
+
+      final clearedSegments = syncWallSegmentsFromOpenings(
+        updatedWall.copyWith(openings: const []),
+      );
+      expect(clearedSegments.length, 1);
+      expect(clearedSegments.first.kind, WallSegmentKind.muro);
+      expect(clearedSegments.first.lengthM, '4.500');
+    });
+
+    test('WallOpening salva e ripristina foto particolare, quote visibili e sagoma griglia', () {
+      var profile = const OpeningJambProfile(unit: 'cm');
+      profile = addJambVertex(profile, true, const OpeningGridPoint(-3, -3));
+      profile = addJambVertex(profile, true, const OpeningGridPoint(-3, 0));
+      profile = addJambVertex(profile, true, const OpeningGridPoint(-4, 2));
+      profile = addJambVertex(profile, false, const OpeningGridPoint(3, -3));
+      profile = addJambVertex(profile, false, const OpeningGridPoint(3, 2));
+      profile = setJambSegmentMeasure(profile, true, 0, '14.5');
+      profile = setJambSegmentMeasure(profile, true, 1, '18.0');
+      profile = setJambSegmentMeasure(profile, false, 0, '30.2');
+      profile = upsertJambCrossSpan(
+        profile,
+        const OpeningCrossSpan(
+          id: 'cs1',
+          leftVertexIndex: 0,
+          rightVertexIndex: 0,
+          label: 'L_int',
+          measure: '90.4',
+          unit: 'cm',
+        ),
+      );
+      profile = upsertJambCrossSpan(
+        profile,
+        const OpeningCrossSpan(
+          id: 'cs2',
+          leftVertexIndex: 2,
+          rightVertexIndex: 1,
+          label: 'L_est',
+          measure: '98.6',
+          unit: 'cm',
+        ),
+      );
+
+      final opening = const WallOpening(
+        id: 'op_det',
+        kind: OpeningKind.finestra,
+        label: 'F1',
+        offsetM: 1.0,
+        widthM: '1.200',
+        heightM: '1.400',
+        sillHeightM: '1.000',
+        detailPhotoPath: '/tmp/finestra_intera.jpg',
+        detailNotes: 'Trombatura lato SX',
+        photoQuotes: [
+          OpeningPhotoQuote(
+            id: 'q1',
+            startXPct: 15.0,
+            startYPct: 40.0,
+            endXPct: 85.0,
+            endYPct: 40.0,
+            measureLabel: '120.0 cm',
+            note: 'Luce netta',
+            colorValue: 0xFFFACC15,
+          ),
+        ],
+      ).copyWith(jambProfile: profile);
+
+      final restored = WallOpening.fromJson(opening.toJson());
+      expect(restored.hasDetailPhoto, isTrue);
+      expect(restored.detailPhotoPath, '/tmp/finestra_intera.jpg');
+      expect(restored.detailNotes, 'Trombatura lato SX');
+      expect(restored.photoQuotes.length, 1);
+      expect(restored.photoQuotes.first.colorValue, 0xFFFACC15);
+      expect(restored.hasJambProfile, isTrue);
+      expect(restored.jambProfile!.leftVertices.length, 3);
+      expect(restored.jambProfile!.rightVertices.length, 2);
+      expect(restored.jambProfile!.leftSegmentMeasures['0'], '14.5');
+      expect(restored.jambProfile!.crossSpans.length, 2);
+      expect(restored.jambProfile!.crossSpans[1].label, 'L_est');
+
+      // Moving/removing vertex remaps cross-spans & segment measures safely
+      final moved = moveJambVertex(
+        restored.jambProfile!,
+        true,
+        1,
+        const OpeningGridPoint(-2, 0),
+      );
+      expect(moved.leftVertices[1].x, -2);
+      final removedMid = removeJambVertexAt(moved, true, 1);
+      expect(removedMid.leftVertices.length, 2);
+      expect(removedMid.crossSpans.length, 2);
+      expect(removedMid.crossSpans[1].leftVertexIndex, 1);
+      final undone = undoLastJambVertex(removedMid, true);
+      expect(undone.leftVertices.length, 1);
+      expect(undone.crossSpans.length, 1);
+
+      // Detail photo propagates automatically into synced wall segments
+      final wall = InternalWall(
+        id: 'w_det',
+        code: 'L2',
+        totalLengthM: '3.200',
+        openings: [restored],
+      );
+      final segs = syncWallSegmentsFromOpenings(wall);
+      final opSeg = segs.firstWhere((s) => s.kind == WallSegmentKind.apertura);
+      expect(opSeg.openingPhotoPath, '/tmp/finestra_intera.jpg');
+      expect(opSeg.notes, 'Trombatura lato SX');
+    });
+  });
+
+  group('Triangolazioni esterne (stazioni, verifica >=2 misure e trilaterazione)', () {
+    SurveyPoint mkPt(int id, String from, String to, double distM) {
+      return SurveyPoint(
+        id: id,
+        projectId: 'p_tri',
+        timestampMillis: 1000 + id,
+        distoModel: DistoModel.d5,
+        measure: distM.toStringAsFixed(3),
+        fromPoint: from,
+        toPoint: to,
+      );
+    }
+
+    test('rileva stazioni A..D, verifica >= 2 misure per 100/200/300 e ricava distanze 100-200 e 200-300 + DXF', () {
+      // Coordinate reali usate per generare le distanze esatte:
+      // A=(0,6), B=(0,2), C=(6,0), D=(14,1), 100=(3,8), 200=(3,4), 300=(11,4)
+      double d(double x1, double y1, double x2, double y2) =>
+          math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+
+      final points = [
+        mkPt(1, 'A', '100', d(0, 6, 3, 8)),
+        mkPt(2, 'A', '200', d(0, 6, 3, 4)),
+        mkPt(3, 'B', '100', d(0, 2, 3, 8)),
+        mkPt(4, 'B', '200', d(0, 2, 3, 4)),
+        mkPt(5, 'C', '200', d(6, 0, 3, 4)),
+        mkPt(6, 'C', '300', d(6, 0, 11, 4)),
+        mkPt(7, 'D', '200', d(14, 1, 3, 4)),
+        mkPt(8, 'D', '300', d(14, 1, 11, 4)),
+        mkPt(9, 'A', 'B', d(0, 6, 0, 2)),
+        mkPt(10, 'A', 'C', d(0, 6, 6, 0)),
+        mkPt(11, 'B', 'C', d(0, 2, 6, 0)),
+        mkPt(12, 'B', 'D', d(0, 2, 14, 1)),
+        mkPt(13, 'C', 'D', d(6, 0, 14, 1)),
+      ];
+
+      final inferred = autoInferExternalTriangulationConfig(points);
+      expect(inferred.capisaldi.map((c) => c.label).toList(), ['A', 'B', 'C', 'D']);
+
+      final allMeasured = extractAllMeasuredDistances(inferred, points);
+      expect(allMeasured.length, 13);
+
+      final res = solveExternalTriangulation(inferred, points);
+      expect(res.okPointsCount, 3);
+      expect(res.missingPointsCount, 0);
+      expect(res.impossiblePointsCount, 0);
+
+      // Verifica almeno 2 misure su 100, 200, 300
+      final p100 = res.points.firstWhere((p) => p.label == '100');
+      final p200 = res.points.firstWhere((p) => p.label == '200');
+      final p300 = res.points.firstWhere((p) => p.label == '300');
+      expect(p100.links.length, 2);
+      expect(p200.links.length, 4);
+      expect(p300.links.length, 2);
+
+      // Verifica distanze ricavate 100-200 = 4.000 m e 200-300 = 8.000 m
+      final d100_200 = res.derivedDistances.firstWhere(
+        (dd) => dd.fromLabel == '100' && dd.toLabel == '200',
+      );
+      final d200_300 = res.derivedDistances.firstWhere(
+        (dd) => dd.fromLabel == '200' && dd.toLabel == '300',
+      );
+      expect(d100_200.distanceM, closeTo(4.0, 0.02));
+      expect(d200_300.distanceM, closeTo(8.0, 0.02));
+
+      // Verifica DXF include il layer CONTORNO_PUNTI e le etichette 100-200 / 200-300
+      final dxf = buildExternalTriangulationDxfString(res, 'Rilievo Esterno Test');
+      expect(dxf, contains('CONTORNO_PUNTI'));
+      expect(dxf, contains('100-200:'));
+      expect(dxf, contains('200-300:'));
+    });
+
+    test('segnala subito punto con meno di 2 misure e supporta toggle stazioni e base 100-200', () {
+      final incomplete = [
+        mkPt(1, 'A', '100', 5.0),
+        mkPt(2, 'B', '100', 5.0),
+        mkPt(3, 'A', '200', 4.0), // manca seconda misura per 200!
+        mkPt(4, 'A', 'B', 6.0),
+      ];
+      final cfg = autoInferExternalTriangulationConfig(incomplete);
+      final resInc = solveExternalTriangulation(cfg, incomplete);
+      expect(resInc.missingPointsCount, 1);
+      final p200 = resInc.points.firstWhere((p) => p.label == '200');
+      expect(p200.status, TriangulatedPointStatus.needsSecondCaposaldo);
+
+      // Solver unificato: se manca A-B ma c'è 100-200 insieme a A/B -> 100,200 risolve comunque B!
+      final withTargetTie = [
+        mkPt(1, 'A', '100', 3.0),
+        mkPt(2, 'A', '200', 5.0),
+        mkPt(3, '100', '200', 4.0),
+        mkPt(4, 'B', '100', 5.0),
+        mkPt(5, 'B', '200', 3.0),
+      ];
+      final cfgTie = applySelectedStationsConfig(
+        ExternalTriangulationConfig.defaults(count: 2),
+        const ['A', 'B'],
+        withTargetTie,
+      );
+      final resTie = solveExternalTriangulation(cfgTie, withTargetTie);
+      expect(resTie.okPointsCount, 2);
+      expect(resTie.capisaldi.every((c) => c.isSolved), isTrue);
+
+      // Toggle stazione aggiunge e rimuove (minimo 2 stazioni)
+      final toggledAdd = toggleStationInConfig(cfgTie, '100', withTargetTie);
+      expect(toggledAdd, isNotNull);
+      expect(toggledAdd!.capisaldiCount, 3);
+      final cannotDropBelowTwo = toggleStationInConfig(cfgTie, 'A', withTargetTie);
+      expect(cannotDropBelowTwo, isNull);
+    });
+  });
 }
+
+

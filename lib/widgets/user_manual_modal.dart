@@ -183,13 +183,13 @@ class _UserManualSheetState extends State<_UserManualSheet> {
         borderCol: borderCol,
         icon: Icons.radar_outlined,
         accent: const Color(0xFF15803D),
-        title: '3. Scheda Capisaldi (triangolazione e DXF)',
+        title: '3. Scheda Triangolazioni (trilaterazione e DXF)',
         steps: const [
-          'Scegli il numero di capisaldi (2, 3, 4 o 5, di default A, B, C, D, E).',
-          'Nella tabella a due colonne inserisci a destra i punti misurati da ciascun caposaldo separati da spazio (es. riga A: "1 4", riga B: "2"), oppure premi "Rileva dalle misure" per compilarla automaticamente.',
-          'Controlla la sezione "Distanze tra capisaldi (basi)": la distanza base A-B è necessaria per posizionare la rete (letta automaticamente dalle misure o digitabile a mano).',
-          'Ogni punto richiede misure da almeno 2 capisaldi per ottenere coordinate (X, Y). La verifica segnala subito eventuali misure mancanti, triangoli impossibili o errore RMS con 3+ misure.',
-          'Usa il tasto "Ribalta lato" se un punto o un caposaldo si trova sul lato speculare della base, poi esporta il disegno in DXF AutoCAD.',
+          'La scheda Triangolazioni si trova al secondo posto nella barra in basso (tra Acquisizione e Tabella).',
+          'Tocca i pulsanti rapidi in "1. Seleziona le Stazioni" per scegliere quali punti sono le stazioni di rilievo (es. A, B, C, D); i restanti punti (es. 100, 200, 300) diventano automaticamente punti obiettivo.',
+          'Nella sezione "2. Tutte le distanze misurate" visualizzi ogni misura acquisita con il tasto "+ Aggiungi" per inserire eventuali distanze base tra stazioni (es. A-B, C-D) o lati tra punti.',
+          'La sezione "3. Verifica punti" controlla subito che ogni punto obiettivo (100, 200, 300...) sia oggetto di almeno 2 misure da stazioni, segnalando immediatamente eventuali misure mancanti.',
+          'La sezione "4. Distanze ricavate" calcola tramite trilaterazione le distanze tra i punti (es. 100 ↔ 200, 200 ↔ 300), visibili anche nell\'anteprima CAD interattiva e scaricabili in DXF AutoCAD.',
         ],
       ),
       _ManualSectionCard(
@@ -199,9 +199,9 @@ class _UserManualSheetState extends State<_UserManualSheet> {
         accent: const Color(0xFF0284C7),
         title: '4. Scheda Tabella e esportazione',
         steps: const [
-          'Consulta le coordinate triangolate (X, Y) dei capisaldi e dei punti insieme a tutti i punti acquisiti con foto dello schermo, foto del punto e pin sulla planimetria.',
+          'Consulta le coordinate triangolate (X, Y) di stazioni e punti, le distanze ricavate (100-200, 200-300...) e tutti i punti acquisiti con foto e pin sulla planimetria.',
           'Puoi modificare a posteriori ogni campo (misura, foto, reticolo, planimetria e note) anche dopo aver riaperto un progetto chiuso.',
-          'Esporta i risultati in DXF AutoCAD, Excel (.xlsx, incluso il foglio Coordinate_Triangolate), CSV, JSON, script Python o pacchetto ZIP completo.',
+          'Esporta i risultati in DXF AutoCAD (con stazioni, punti, raggi e contorno ricavato), Excel (.xlsx con fogli Coordinate_Triangolate e Distanze_Ricavate), CSV, JSON, script Python o pacchetto ZIP completo.',
         ],
       ),
       _ManualSectionCard(
@@ -242,7 +242,8 @@ class _UserManualSheetState extends State<_UserManualSheet> {
           'Modalità "Disegno": mostra il vano sempre in scala 1:1 con griglia metrica (anche con misure parziali o senza diagonali). Trascina i vertici per adattare la forma.',
           'Modalità "Foto": carica la planimetria o foto del vano; i pin restano ancorati all\'immagine e porte/finestre vengono disegnate in proporzione lungo ciascun lato.',
           'Per ogni parete inserisci il totale oppure la catena parziali con "+ Muro", "+ Finestra" e "+ Porta" (puoi anche impostare spessore muro e portefinestre).',
-          'Inserisci le diagonali consigliate per bloccare geometricamente il vano e verificare lo squadro. Apri "Pianta CAD" per posizionare o ruotare aperture e leggere le quote automatiche.',
+          'Apri "Pianta: Porte, Finestre & Spessori" per trascinare porte e finestre sulla parete con aggiornamento automatico di "Verifica misure parziali", modificare spessori costanti o variabili da inizio a fine e controllare le diagonali (es. Diagonale 1: da A a C).',
+          'Su ogni porta o finestra puoi aprire "Foto & Quote" (foto intera/particolare con frecce colorate e note) e "Sagoma Griglia" (pianta dall\'alto INTERNO/ESTERNO su griglia con snap e lente di ingrandimento per Sagoma Sinistra, Sagoma Destra e Quota Luce / Diagonale).',
         ],
       ),
       _ManualSectionCard(
@@ -269,7 +270,7 @@ class _UserManualSheetState extends State<_UserManualSheet> {
           'Verifica il riepilogo completo di superfici (mq), perimetri, pareti, aperture e collegamenti tra vani.',
           'Premi DXF (in Planimetria o in Tabella) per esportare il disegno CAD compatibile con AutoCAD, LibreCAD, QCAD, FreeCAD e viewer online. I layer sono separati per piano: P0_MURI, P0_PORTE_FINESTRE, P0_TESTI_QUOTE.',
           'Se nel programma CAD il disegno appare lontano o piccolo, esegui "Zoom Estensioni / Zoom All".',
-          'Lo ZIP completo include file Excel, CSV, JSON, script Python, file DXF della planimetria, schemi PNG dei vani e foto salvate.',
+          'Lo ZIP completo include file Excel, CSV, JSON, script Python, file DXF della planimetria, schemi PNG dei vani, foto quotate delle aperture e disegni delle sagome.',
         ],
       ),
       _ManualSectionCard(

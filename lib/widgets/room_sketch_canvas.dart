@@ -928,13 +928,13 @@ _SketchDisplayData _computeSketchDisplayData(InternalRoom room, Size size) {
 
   final hasMeasured =
       room.walls.any((w) => evaluateWallChain(w).effectiveLengthM != null);
-  final thicknesses = room.walls
-      .map((w) =>
-          parseNumericMeasureM(w.thicknessM) ??
-          double.parse(defaultWallThicknessM))
-      .toList();
+  final thickLists = extractRoomWallThicknesses(room);
   final frames = hasMeasured
-      ? computeOutwardEdgeFrames(poly, thicknesses)
+      ? computeOutwardEdgeFrames(
+          poly,
+          thickLists.startM,
+          wallEndThicknessesM: thickLists.endM,
+        )
       : const <OutwardWallFrame>[];
 
   double minX = double.infinity, maxX = double.negativeInfinity;
@@ -1292,7 +1292,7 @@ class _RoomSketchPainter extends CustomPainter {
         var badgePos = mid;
         if (hasFrames && displayData != null) {
           final f = frames[i];
-          final edgeOut = f.thicknessM * displayData.scale + 16.0;
+          final edgeOut = f.averageThicknessM * displayData.scale + 16.0;
           badgePos = Offset(
             mid.dx + f.outX * edgeOut,
             mid.dy + f.outY * edgeOut,
@@ -1328,14 +1328,14 @@ class _RoomSketchPainter extends CustomPainter {
     required double zoomCompensation,
     required bool drawLabel,
   }) {
+    final dA = op.offsetM;
+    final dB = op.offsetM + op.widthM;
     final iA = Point2D(
-        f.innerA.x + f.ux * op.offsetM, f.innerA.y + f.uy * op.offsetM);
-    final iB = Point2D(f.innerA.x + f.ux * (op.offsetM + op.widthM),
-        f.innerA.y + f.uy * (op.offsetM + op.widthM));
-    final oA =
-        Point2D(iA.x + f.outX * f.thicknessM, iA.y + f.outY * f.thicknessM);
-    final oB =
-        Point2D(iB.x + f.outX * f.thicknessM, iB.y + f.outY * f.thicknessM);
+        f.innerA.x + f.ux * dA, f.innerA.y + f.uy * dA);
+    final iB = Point2D(
+        f.innerA.x + f.ux * dB, f.innerA.y + f.uy * dB);
+    final oA = f.outerPointAtM(dA);
+    final oB = f.outerPointAtM(dB);
 
     final clearQuad = Path()
       ..moveTo(data.worldToPx(iA).dx, data.worldToPx(iA).dy)
@@ -1362,14 +1362,10 @@ class _RoomSketchPainter extends CustomPainter {
     if (op.kind == OpeningKind.finestra || op.isPortafinestra) {
       canvas.drawLine(data.worldToPx(iA), data.worldToPx(iB), stroke);
       canvas.drawLine(data.worldToPx(oA), data.worldToPx(oB), stroke);
-      final g1A = Point2D(iA.x + f.outX * f.thicknessM * 0.40,
-          iA.y + f.outY * f.thicknessM * 0.40);
-      final g1B = Point2D(iB.x + f.outX * f.thicknessM * 0.40,
-          iB.y + f.outY * f.thicknessM * 0.40);
-      final g2A = Point2D(iA.x + f.outX * f.thicknessM * 0.60,
-          iA.y + f.outY * f.thicknessM * 0.60);
-      final g2B = Point2D(iB.x + f.outX * f.thicknessM * 0.60,
-          iB.y + f.outY * f.thicknessM * 0.60);
+      final g1A = f.wallPointAtFraction(dA, 0.40);
+      final g1B = f.wallPointAtFraction(dB, 0.40);
+      final g2A = f.wallPointAtFraction(dA, 0.60);
+      final g2B = f.wallPointAtFraction(dB, 0.60);
       canvas.drawLine(data.worldToPx(g1A), data.worldToPx(g1B), stroke);
       canvas.drawLine(data.worldToPx(g2A), data.worldToPx(g2B), stroke);
     }

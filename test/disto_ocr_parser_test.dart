@@ -275,6 +275,147 @@ void main() {
       expect(res.highConfidence, isFalse);
       expect(res.needsFallback, isTrue);
     });
+
+    test('extracts 4.259 from dark-theme D5 capture with negative tilt and flush m', () {
+      const lines = [
+        OcrTextLine(text: 'Leica', left: 310, top: 200, right: 440, bottom: 245),
+        OcrTextLine(text: '- 0.4°', left: 465, top: 260, right: 560, bottom: 292),
+        OcrTextLine(text: '4.266m', left: 390, top: 380, right: 560, bottom: 422),
+        OcrTextLine(text: '7.797m', left: 390, top: 432, right: 560, bottom: 472),
+        OcrTextLine(text: '4.259m', left: 335, top: 495, right: 555, bottom: 548),
+        OcrTextLine(text: 'DISTO™ D5', left: 265, top: 575, right: 475, bottom: 615),
+        OcrTextLine(text: 'ON', left: 325, top: 650, right: 385, bottom: 685),
+        OcrTextLine(text: 'DIST', left: 320, top: 685, right: 395, bottom: 715),
+        OcrTextLine(text: 'TIMER', left: 465, top: 660, right: 545, bottom: 690),
+      ];
+
+      final res = DistoOcrParser.parse(
+        lines,
+        imageWidth: 900,
+        imageHeight: 1600,
+        model: DistoModel.d5,
+      );
+
+      expect(res.value, '4.259');
+      expect(res.expectedDecimals, 3);
+      expect(res.highConfidence, isTrue);
+      expect(res.needsFallback, isFalse);
+    });
+
+    test('merges split 3rd decimal fragment on same baseline (4.25 + 9m and 4.25 + 9 + m)', () {
+      const splitTwo = [
+        OcrTextLine(text: '4.266m', left: 390, top: 380, right: 560, bottom: 422),
+        OcrTextLine(text: '4.25', left: 335, top: 495, right: 455, bottom: 548),
+        OcrTextLine(text: '9m', left: 460, top: 496, right: 555, bottom: 548),
+      ];
+      final resTwo = DistoOcrParser.parse(
+        splitTwo,
+        imageWidth: 900,
+        imageHeight: 1600,
+        model: DistoModel.d5,
+      );
+      expect(resTwo.value, '4.259');
+      expect(resTwo.candidates.first.hasUnitM, isTrue);
+
+      const splitThree = [
+        OcrTextLine(text: '4.266m', left: 390, top: 380, right: 560, bottom: 422),
+        OcrTextLine(text: '4.25', left: 335, top: 495, right: 455, bottom: 548),
+        OcrTextLine(text: '9', left: 460, top: 496, right: 505, bottom: 548),
+        OcrTextLine(text: 'm', left: 510, top: 515, right: 555, bottom: 548),
+      ];
+      final resThree = DistoOcrParser.parse(
+        splitThree,
+        imageWidth: 900,
+        imageHeight: 1600,
+        model: DistoModel.d5,
+      );
+      expect(resThree.value, '4.259');
+      expect(resThree.candidates.first.hasUnitM, isTrue);
+    });
+
+    test('strips mm/rm suffix from valid readings without discarding line', () {
+      const lines = [
+        OcrTextLine(text: '4.266 m', left: 390, top: 380, right: 560, bottom: 422),
+        OcrTextLine(text: '4.259mm', left: 335, top: 495, right: 555, bottom: 548),
+      ];
+      final res = DistoOcrParser.parse(
+        lines,
+        imageWidth: 900,
+        imageHeight: 1600,
+        model: DistoModel.d5,
+      );
+      expect(res.value, '4.259');
+      expect(res.highConfidence, isTrue);
+    });
+
+    test('requests Pass 2 with generous right padding when Pass 1 truncates to 2 decimals', () {
+      const lines = [
+        OcrTextLine(text: '4.266m', left: 390, top: 380, right: 560, bottom: 422),
+        OcrTextLine(text: '4.25', left: 335, top: 495, right: 455, bottom: 548),
+      ];
+      final res = DistoOcrParser.parse(
+        lines,
+        imageWidth: 900,
+        imageHeight: 1600,
+        model: DistoModel.d5,
+      );
+      expect(res.expectedDecimals, 3);
+      expect(res.highConfidence, isFalse);
+      expect(res.needsFallback, isTrue);
+      expect(res.suggestedCropBounds, isNotNull);
+      // Right edge must comfortably exceed 455/900=0.505 so digit `9` and `m` stay in crop.
+      expect(res.suggestedCropBounds!.right, greaterThan(0.60));
+    });
+
+    test('detectLcdBounds and enhanceCropRgba invert dark-theme D5 LCD to black-on-white', () {
+      const w = 200;
+      const h = 260;
+      final rgba = Uint8List(w * h * 4);
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final i = (y * w + x) * 4;
+          final inside = x >= 40 && x < 160 && y >= 65 && y < 220;
+          final isWhiteDigit =
+              inside && x >= 85 && x < 115 && y >= 155 && y < 185;
+          final v = isWhiteDigit ? 245 : (inside ? 75 : 22);
+          rgba[i] = v;
+          rgba[i + 1] = v;
+          rgba[i + 2] = isWhiteDigit ? 245 : (inside ? 82 : 24);
+          rgba[i + 3] = 255;
+        }
+      }
+
+      final bounds = DistoOcrParser.detectLcdBounds(rgba, w, h);
+      expect(bounds, isNotNull);
+      expect(bounds!.left, inInclusiveRange(0.18, 0.23));
+      expect(bounds.right, inInclusiveRange(0.77, 0.83));
+
+      // Verify crop enhancement inverts white digits on dark slate to black digits on white.
+      const cw = 64;
+      const ch = 32;
+      final cropRgba = Uint8List(cw * ch * 4);
+      for (int y = 0; y < ch; y++) {
+        for (int x = 0; x < cw; x++) {
+          final i = (y * cw + x) * 4;
+          final isDigit = x >= 24 && x < 34 && y >= 8 && y < 24;
+          cropRgba[i] = isDigit ? 245 : 74;
+          cropRgba[i + 1] = isDigit ? 245 : 80;
+          cropRgba[i + 2] = isDigit ? 245 : 86;
+          cropRgba[i + 3] = 255;
+        }
+      }
+      final enhanced = DistoOcrParser.enhanceCropRgba(
+        cropRgba,
+        cw,
+        ch,
+        DistoModel.d5,
+        contrastOverride: 2.35,
+      );
+      final digitVal = enhanced[(16 * cw + 28) * 4];
+      final bgVal = enhanced[(16 * cw + 8) * 4];
+      expect(bgVal, greaterThan(220));
+      expect(digitVal, lessThan(40));
+    });
   });
 
   group('DistoOcrParser - Leica DISTO Classic', () {
