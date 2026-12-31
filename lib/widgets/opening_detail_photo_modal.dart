@@ -54,6 +54,12 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
   // Endpoint dragging of existing quote: (quoteId, isStartEndpoint)
   ({String id, bool isStart})? _draggingEndpoint;
 
+  // Precision magnifying glass (loupe) state during tracing/dragging
+  Offset? _loupePointer;
+  Offset? _loupeFocus;
+  Color? _loupeColor;
+  String? _loupeLabel;
+
   @override
   void initState() {
     super.initState();
@@ -375,13 +381,23 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
   }
 
   ({String id, bool isStart})? _hitTestEndpoint(Offset local, Rect imgRect) {
+    ({String id, bool isStart})? best;
+    double bestDist = 28.0;
     for (final q in _quotes.reversed) {
       final a = _pctToLocal(q.startXPct, q.startYPct, imgRect);
       final b = _pctToLocal(q.endXPct, q.endYPct, imgRect);
-      if ((local - a).distance <= 24.0) return (id: q.id, isStart: true);
-      if ((local - b).distance <= 24.0) return (id: q.id, isStart: false);
+      final da = (local - a).distance;
+      if (da <= bestDist) {
+        bestDist = da;
+        best = (id: q.id, isStart: true);
+      }
+      final db = (local - b).distance;
+      if (db <= bestDist) {
+        bestDist = db;
+        best = (id: q.id, isStart: false);
+      }
     }
-    return null;
+    return best;
   }
 
   OpeningPhotoQuote? _hitTestQuoteMid(Offset local, Rect imgRect) {
@@ -440,78 +456,84 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
               // Toolbar with camera/gallery, draw/select toggle, visible colors
               if (!widget.isClosed)
                 Container(
+                  width: double.infinity,
                   color: const Color(0xFF1E293B),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFE30613),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () => _pickPhoto(ImageSource.camera),
-                          icon: const Icon(Icons.camera_alt_outlined, size: 16),
-                          label: Text(hasFile ? 'Rifai foto' : 'Scatta foto'),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFE30613),
+                          visualDensity: VisualDensity.compact,
                         ),
-                        const SizedBox(width: 6),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white38),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () => _pickPhoto(ImageSource.gallery),
-                          icon:
-                              const Icon(Icons.photo_library_outlined, size: 16),
-                          label: const Text('Galleria'),
+                        onPressed: () => _pickPhoto(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                        label: Text(hasFile ? 'Rifai foto' : 'Scatta foto'),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white38),
+                          visualDensity: VisualDensity.compact,
                         ),
-                        if (hasFile) ...[
-                          const SizedBox(width: 10),
-                          ChoiceChip(
-                            label: const Text('Traccia quota'),
-                            avatar: const Icon(Icons.straighten, size: 15),
-                            selected: _drawMode,
-                            onSelected: (_) => setState(() => _drawMode = true),
-                          ),
-                          const SizedBox(width: 6),
-                          ChoiceChip(
-                            label: const Text('Sposta / Modifica'),
-                            avatar: const Icon(Icons.open_with, size: 15),
-                            selected: !_drawMode,
-                            onSelected: (_) => setState(() => _drawMode = false),
-                          ),
-                          const SizedBox(width: 10),
-                          ..._quoteColors.map((c) {
-                            final active = _selectedColor == c.value;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(16),
-                                onTap: () =>
-                                    setState(() => _selectedColor = c.value),
-                                child: Container(
-                                  width: 26,
-                                  height: 26,
-                                  decoration: BoxDecoration(
-                                    color: Color(c.value),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: active
-                                          ? Colors.white
-                                          : Colors.black54,
-                                      width: active ? 2.5 : 1,
+                        onPressed: () => _pickPhoto(ImageSource.gallery),
+                        icon:
+                            const Icon(Icons.photo_library_outlined, size: 16),
+                        label: const Text('Galleria'),
+                      ),
+                      if (hasFile) ...[
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Traccia quota',
+                              style: TextStyle(fontSize: 12)),
+                          avatar: const Icon(Icons.straighten, size: 15),
+                          selected: _drawMode,
+                          onSelected: (_) => setState(() => _drawMode = true),
+                        ),
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Sposta / Modifica',
+                              style: TextStyle(fontSize: 12)),
+                          avatar: const Icon(Icons.open_with, size: 15),
+                          selected: !_drawMode,
+                          onSelected: (_) => setState(() => _drawMode = false),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ..._quoteColors.map((c) {
+                              final active = _selectedColor == c.value;
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () =>
+                                      setState(() => _selectedColor = c.value),
+                                  child: Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: Color(c.value),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: active
+                                            ? Colors.white
+                                            : Colors.black54,
+                                        width: active ? 2.5 : 1,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            );
-                          }),
-                        ],
+                              );
+                            }),
+                          ],
+                        ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
 
@@ -624,9 +646,35 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                     final ep = _hitTestEndpoint(
                                         d.localPosition, imgRect);
                                     if (ep != null) {
+                                      OpeningPhotoQuote? targetQuote;
+                                      for (final q in _quotes) {
+                                        if (q.id == ep.id) {
+                                          targetQuote = q;
+                                          break;
+                                        }
+                                      }
+                                      final focusPt = targetQuote != null
+                                          ? (ep.isStart
+                                              ? _pctToLocal(
+                                                  targetQuote.startXPct,
+                                                  targetQuote.startYPct,
+                                                  imgRect)
+                                              : _pctToLocal(
+                                                  targetQuote.endXPct,
+                                                  targetQuote.endYPct,
+                                                  imgRect))
+                                          : d.localPosition;
                                       setState(() {
                                         _draggingEndpoint = ep;
                                         _selectedQuoteId = ep.id;
+                                        _loupePointer = d.localPosition;
+                                        _loupeFocus = focusPt;
+                                        _loupeColor = targetQuote != null
+                                            ? Color(targetQuote.colorValue)
+                                            : const Color(0xFFE30613);
+                                        _loupeLabel = ep.isStart
+                                            ? 'Estremo A'
+                                            : 'Estremo B';
                                       });
                                       return;
                                     }
@@ -637,6 +685,10 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                       setState(() {
                                         _pendingStartPct = pct;
                                         _pendingEndPct = pct;
+                                        _loupePointer = d.localPosition;
+                                        _loupeFocus = d.localPosition;
+                                        _loupeColor = Color(_selectedColor);
+                                        _loupeLabel = 'Traccia quota';
                                       });
                                     }
                                   },
@@ -645,9 +697,13 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                 : (d) {
                                     final pct = _localToPct(
                                         d.localPosition, imgRect);
+                                    final focus = _pctToLocal(
+                                        pct.dx, pct.dy, imgRect);
                                     if (_draggingEndpoint != null) {
                                       final drag = _draggingEndpoint!;
                                       setState(() {
+                                        _loupePointer = d.localPosition;
+                                        _loupeFocus = focus;
                                         _quotes = _quotes.map((q) {
                                           if (q.id != drag.id) return q;
                                           return drag.isStart
@@ -664,12 +720,22 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                       return;
                                     }
                                     if (_pendingStartPct != null) {
-                                      setState(() => _pendingEndPct = pct);
+                                      setState(() {
+                                        _pendingEndPct = pct;
+                                        _loupePointer = d.localPosition;
+                                        _loupeFocus = focus;
+                                      });
                                     }
                                   },
                             onPanEnd: widget.isClosed
                                 ? null
                                 : (_) {
+                                    setState(() {
+                                      _loupePointer = null;
+                                      _loupeFocus = null;
+                                      _loupeColor = null;
+                                      _loupeLabel = null;
+                                    });
                                     if (_draggingEndpoint != null) {
                                       setState(() => _draggingEndpoint = null);
                                       return;
@@ -692,6 +758,19 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                       }
                                     }
                                   },
+                            onPanCancel: widget.isClosed
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _loupePointer = null;
+                                      _loupeFocus = null;
+                                      _loupeColor = null;
+                                      _loupeLabel = null;
+                                      _draggingEndpoint = null;
+                                      _pendingStartPct = null;
+                                      _pendingEndPct = null;
+                                    });
+                                  },
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
@@ -707,26 +786,34 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                                     pendingStartPct: _pendingStartPct,
                                     pendingEndPct: _pendingEndPct,
                                     pendingColorValue: _selectedColor,
+                                    decodedImage: _decodedImage,
+                                    loupePointer: _loupePointer,
+                                    loupeFocus: _loupeFocus,
+                                    loupeColor: _loupeColor,
+                                    loupeLabel: _loupeLabel,
                                   ),
                                 ),
                                 Positioned(
                                   left: 10,
+                                  right: 10,
                                   top: 10,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 5),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withAlpha(185),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      widget.isClosed
-                                          ? 'Sola lettura · Tocca una quota per i dettagli'
-                                          : (_drawMode
-                                              ? 'Trascina sulla foto da A a B per tracciare una quota · Tocca un\'etichetta per modificarla'
-                                              : 'Trascina gli estremi di una quota o tocca l\'etichetta per modificarla'),
-                                      style: const TextStyle(
-                                          color: Colors.white, fontSize: 11),
+                                  child: IgnorePointer(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withAlpha(185),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        widget.isClosed
+                                            ? 'Sola lettura · Tocca una quota per i dettagli'
+                                            : (_drawMode
+                                                ? 'Trascina sulla foto da A a B per tracciare una quota · Tocca un\'etichetta per modificarla'
+                                                : 'Trascina gli estremi di una quota o tocca l\'etichetta per modificarla'),
+                                        style: const TextStyle(
+                                            color: Colors.white, fontSize: 11),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -746,42 +833,41 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (_quotes.isNotEmpty) ...[
-                      SizedBox(
-                        height: 34,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _quotes.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 6),
-                          itemBuilder: (_, idx) {
-                            final q = _quotes[idx];
-                            final col = Color(q.colorValue);
-                            return ActionChip(
-                              backgroundColor: Colors.black45,
-                              side: BorderSide(color: col),
-                              avatar: CircleAvatar(
-                                backgroundColor: col,
-                                radius: 6,
-                              ),
-                              label: Text(
-                                q.measureLabel.isNotEmpty
-                                    ? (q.note.isNotEmpty
-                                        ? '${q.measureLabel} (${q.note})'
-                                        : q.measureLabel)
-                                    : (q.note.isNotEmpty ? q.note : 'Quota ${idx + 1}'),
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 11.5),
-                              ),
-                              onPressed: widget.isClosed
-                                  ? null
-                                  : () => _openQuoteDialog(
-                                        startPct:
-                                            Offset(q.startXPct, q.startYPct),
-                                        endPct: Offset(q.endXPct, q.endYPct),
-                                        existing: q,
-                                      ),
-                            );
-                          },
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: List.generate(_quotes.length, (idx) {
+                          final q = _quotes[idx];
+                          final col = Color(q.colorValue);
+                          return ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.black45,
+                            side: BorderSide(color: col),
+                            avatar: CircleAvatar(
+                              backgroundColor: col,
+                              radius: 6,
+                            ),
+                            label: Text(
+                              q.measureLabel.isNotEmpty
+                                  ? (q.note.isNotEmpty
+                                      ? '${q.measureLabel} (${q.note})'
+                                      : q.measureLabel)
+                                  : (q.note.isNotEmpty
+                                      ? q.note
+                                      : 'Quota ${idx + 1}'),
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11.5),
+                            ),
+                            onPressed: widget.isClosed
+                                ? null
+                                : () => _openQuoteDialog(
+                                      startPct:
+                                          Offset(q.startXPct, q.startYPct),
+                                      endPct: Offset(q.endXPct, q.endYPct),
+                                      existing: q,
+                                    ),
+                          );
+                        }),
                       ),
                       const SizedBox(height: 8),
                     ],
@@ -822,6 +908,11 @@ class _OpeningPhotoQuotesPainter extends CustomPainter {
   final Offset? pendingStartPct;
   final Offset? pendingEndPct;
   final int pendingColorValue;
+  final ui.Image? decodedImage;
+  final Offset? loupePointer;
+  final Offset? loupeFocus;
+  final Color? loupeColor;
+  final String? loupeLabel;
 
   _OpeningPhotoQuotesPainter({
     required this.imgRect,
@@ -830,6 +921,11 @@ class _OpeningPhotoQuotesPainter extends CustomPainter {
     required this.pendingStartPct,
     required this.pendingEndPct,
     required this.pendingColorValue,
+    this.decodedImage,
+    this.loupePointer,
+    this.loupeFocus,
+    this.loupeColor,
+    this.loupeLabel,
   });
 
   @override
@@ -862,6 +958,163 @@ class _OpeningPhotoQuotesPainter extends CustomPainter {
       );
     }
     canvas.restore();
+
+    // High-precision magnifying glass (loupe) when tracing or dragging quote endpoints
+    if (loupePointer != null && loupeFocus != null) {
+      const double loupeRadius = 58.0;
+      final cx = loupePointer!.dx
+          .clamp(loupeRadius + 10.0, size.width - loupeRadius - 10.0);
+      final aboveY = loupePointer!.dy - 105.0;
+      final cy = (aboveY >= loupeRadius + 12.0)
+          ? aboveY
+          : (loupePointer!.dy + 105.0)
+              .clamp(loupeRadius + 10.0, size.height - loupeRadius - 10.0);
+      final loupeCenter = Offset(cx, cy);
+
+      // Loupe drop shadow
+      canvas.drawCircle(
+        loupeCenter + const Offset(0, 4),
+        loupeRadius + 3,
+        Paint()..color = Colors.black.withAlpha(95),
+      );
+
+      // Clip zoomed content inside circular loupe
+      canvas.save();
+      canvas.clipPath(
+        Path()
+          ..addOval(
+              Rect.fromCircle(center: loupeCenter, radius: loupeRadius)),
+      );
+
+      // Base background
+      canvas.drawRect(
+        Rect.fromCircle(center: loupeCenter, radius: loupeRadius),
+        Paint()..color = const Color(0xFF1E293B),
+      );
+
+      // Magnify 2.6x centered at loupeFocus
+      canvas.translate(loupeCenter.dx, loupeCenter.dy);
+      canvas.scale(2.6);
+      canvas.translate(-loupeFocus!.dx, -loupeFocus!.dy);
+
+      if (decodedImage != null) {
+        final src = Rect.fromLTWH(
+          0,
+          0,
+          decodedImage!.width.toDouble(),
+          decodedImage!.height.toDouble(),
+        );
+        canvas.drawImageRect(decodedImage!, src, imgRect, Paint());
+      }
+
+      // Draw quotes inside loupe
+      canvas.save();
+      canvas.translate(imgRect.left, imgRect.top);
+      drawOpeningPhotoQuotesOverlay(
+        canvas,
+        imgRect.size,
+        quotes,
+        selectedId: selectedQuoteId,
+        scaleFactor: 1.0,
+      );
+      if (pendingStartPct != null && pendingEndPct != null) {
+        drawOpeningPhotoQuotesOverlay(
+          canvas,
+          imgRect.size,
+          [
+            OpeningPhotoQuote(
+              id: '_pending',
+              startXPct: pendingStartPct!.dx,
+              startYPct: pendingStartPct!.dy,
+              endXPct: pendingEndPct!.dx,
+              endYPct: pendingEndPct!.dy,
+              measureLabel: 'Nuova quota...',
+              colorValue: pendingColorValue,
+            ),
+          ],
+          scaleFactor: 1.0,
+        );
+      }
+      canvas.restore();
+
+      canvas.restore();
+
+      // Outer rings
+      final ringColor = loupeColor ?? const Color(0xFFE30613);
+      canvas.drawCircle(
+        loupeCenter,
+        loupeRadius,
+        Paint()
+          ..color = ringColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2,
+      );
+      canvas.drawCircle(
+        loupeCenter,
+        loupeRadius + 1.8,
+        Paint()
+          ..color = Colors.black.withAlpha(160)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+
+      // Fine precision crosshairs reticle
+      final reticlePaint = Paint()
+        ..color = ringColor.withAlpha(220)
+        ..strokeWidth = 1.4;
+      canvas.drawLine(
+        Offset(loupeCenter.dx - 18, loupeCenter.dy),
+        Offset(loupeCenter.dx - 4, loupeCenter.dy),
+        reticlePaint,
+      );
+      canvas.drawLine(
+        Offset(loupeCenter.dx + 4, loupeCenter.dy),
+        Offset(loupeCenter.dx + 18, loupeCenter.dy),
+        reticlePaint,
+      );
+      canvas.drawLine(
+        Offset(loupeCenter.dx, loupeCenter.dy - 18),
+        Offset(loupeCenter.dx, loupeCenter.dy - 4),
+        reticlePaint,
+      );
+      canvas.drawLine(
+        Offset(loupeCenter.dx, loupeCenter.dy + 4),
+        Offset(loupeCenter.dx, loupeCenter.dy + 18),
+        reticlePaint,
+      );
+      canvas.drawCircle(loupeCenter, 2.2, Paint()..color = Colors.white);
+      canvas.drawCircle(loupeCenter, 1.4, Paint()..color = ringColor);
+
+      // Compact label badge at bottom of loupe
+      final lbl = loupeLabel ?? 'Quota';
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '$lbl · 2.6x',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pillCenter =
+          Offset(loupeCenter.dx, loupeCenter.dy + loupeRadius - 12);
+      final pillRect = Rect.fromCenter(
+        center: pillCenter,
+        width: tp.width + 12,
+        height: tp.height + 4,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(pillRect, const Radius.circular(5)),
+        Paint()..color = Colors.black.withAlpha(210),
+      );
+      tp.paint(
+        canvas,
+        Offset(pillCenter.dx - tp.width / 2,
+            pillCenter.dy - tp.height / 2),
+      );
+    }
   }
 
   @override
@@ -871,5 +1124,10 @@ class _OpeningPhotoQuotesPainter extends CustomPainter {
       old.selectedQuoteId != selectedQuoteId ||
       old.pendingStartPct != pendingStartPct ||
       old.pendingEndPct != pendingEndPct ||
-      old.pendingColorValue != pendingColorValue;
+      old.pendingColorValue != pendingColorValue ||
+      old.decodedImage != decodedImage ||
+      old.loupePointer != loupePointer ||
+      old.loupeFocus != loupeFocus ||
+      old.loupeColor != loupeColor ||
+      old.loupeLabel != loupeLabel;
 }

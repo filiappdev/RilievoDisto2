@@ -892,6 +892,7 @@ class RoomStair {
   final int treadCount;
   final int firstFlightTreads;
   final String widthM;
+  final double turnAngleDeg;
 
   const RoomStair({
     required this.id,
@@ -905,6 +906,7 @@ class RoomStair {
     this.treadCount = 12,
     this.firstFlightTreads = 6,
     this.widthM = '0.90',
+    this.turnAngleDeg = 90.0,
   });
 
   RoomStair copyWith({
@@ -919,6 +921,7 @@ class RoomStair {
     int? treadCount,
     int? firstFlightTreads,
     String? widthM,
+    double? turnAngleDeg,
   }) {
     return RoomStair(
       id: id ?? this.id,
@@ -932,6 +935,7 @@ class RoomStair {
       treadCount: treadCount ?? this.treadCount,
       firstFlightTreads: firstFlightTreads ?? this.firstFlightTreads,
       widthM: widthM ?? this.widthM,
+      turnAngleDeg: turnAngleDeg ?? this.turnAngleDeg,
     );
   }
 
@@ -947,6 +951,7 @@ class RoomStair {
         'treadCount': treadCount,
         'firstFlightTreads': firstFlightTreads,
         'widthM': widthM,
+        'turnAngleDeg': turnAngleDeg,
       };
 
   factory RoomStair.fromJson(Map<String, dynamic> json) {
@@ -968,6 +973,7 @@ class RoomStair {
       treadCount: safeCount,
       firstFlightTreads: rawFirst < 1 ? 1 : rawFirst,
       widthM: json['widthM'] as String? ?? '0.90',
+      turnAngleDeg: (json['turnAngleDeg'] as num?)?.toDouble() ?? 90.0,
     );
   }
 }

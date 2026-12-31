@@ -34,12 +34,14 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
   late TextEditingController _notesCtrl;
 
   bool _activeIsLeft = true;
+  bool _prependMode = false;
   bool _crossSpanMode = false;
   ({bool isLeft, int index})? _pendingCrossFirst;
 
   // Interactive pointer / loupe / long-press state
   Offset? _pointerDownLocal;
   bool _pointerMoved = false;
+  bool _deletedByLongPress = false;
   ({bool isLeft, int index})? _dragVertex;
   bool _placingWithLoupe = false;
   OpeningGridPoint? _loupeSnappedGrid;
@@ -157,7 +159,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     }) g,
   ) {
     ({bool isLeft, int index})? best;
-    double bestDist = 24.0;
+    double bestDist = math.max(11.0, math.min(20.0, g.cellPx * 0.42));
     for (int i = 0; i < _profile.leftVertices.length; i++) {
       final d = (_gridToPx(_profile.leftVertices[i], g) - localPx).distance;
       if (d <= bestDist) {
@@ -187,15 +189,25 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     }) g,
   ) {
     ({bool isLeft, int segIndex})? best;
-    double bestDist = 22.0;
+    double bestDist = math.max(9.0, math.min(15.0, g.cellPx * 0.35));
 
     void scanSide(List<OpeningGridPoint> verts, bool isLeft) {
       for (int i = 0; i < verts.length - 1; i++) {
         final a = _gridToPx(verts[i], g);
         final b = _gridToPx(verts[i + 1], g);
-        final proj = _distToSegment(localPx, a, b);
-        if (proj <= bestDist) {
-          bestDist = proj;
+        final dx = b.dx - a.dx;
+        final dy = b.dy - a.dy;
+        final lenSq = dx * dx + dy * dy;
+        if (lenSq <= 1e-6) continue;
+        final t = (((localPx.dx - a.dx) * dx + (localPx.dy - a.dy) * dy) /
+                lenSq)
+            .clamp(0.0, 1.0)
+            .toDouble();
+        if (t < 0.18 || t > 0.82) continue;
+        final proj = Offset(a.dx + t * dx, a.dy + t * dy);
+        final d = (localPx - proj).distance;
+        if (d <= bestDist) {
+          bestDist = d;
           best = (isLeft: isLeft, segIndex: i);
         }
       }
@@ -218,7 +230,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     }) g,
   ) {
     OpeningCrossSpan? best;
-    double bestDist = 22.0;
+    double bestDist = math.max(11.0, math.min(18.0, g.cellPx * 0.40));
     for (final sp in _profile.crossSpans) {
       if (sp.leftVertexIndex < 0 ||
           sp.leftVertexIndex >= _profile.leftVertices.length ||
@@ -377,6 +389,18 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                   style: const TextStyle(fontSize: 12),
                 ),
               ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => Navigator.of(ctx).pop('SPLIT'),
+                icon: const Icon(Icons.add_location_alt_outlined, size: 16),
+                label: Text(
+                  'Inserisci punto tra P${segIndex + 1} e P${segIndex + 2}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
             ],
           ),
           actions: [
@@ -407,7 +431,9 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     final nextVal = sanitizeDistoMeasureInput(ctrl.text);
     ctrl.dispose();
     if (!mounted) return;
-    if (action == 'CLEAR') {
+    if (action == 'SPLIT') {
+      _splitSegmentWithVertex(isLeft, segIndex);
+    } else if (action == 'CLEAR') {
       setState(() {
         _profile = setJambSegmentMeasure(_profile, isLeft, segIndex, '');
       });
@@ -636,6 +662,177 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     );
   }
 
+  void _splitSegmentWithVertex(bool isLeft, int segIndex) {
+    final verts = isLeft ? _profile.leftVertices : _profile.rightVertices;
+    if (segIndex < 0 || segIndex >= verts.length - 1) return;
+    final a = verts[segIndex];
+    final b = verts[segIndex + 1];
+    final midX = (a.x + b.x) * 0.5;
+    final midY = (a.y + b.y) * 0.5;
+    final roundX = midX.roundToDouble();
+    final roundY = midY.roundToDouble();
+    final sameA = (roundX - a.x).abs() < 1e-4 && (roundY - a.y).abs() < 1e-4;
+    final sameB = (roundX - b.x).abs() < 1e-4 && (roundY - b.y).abs() < 1e-4;
+    final midPt = (!sameA && !sameB)
+        ? OpeningGridPoint(roundX, roundY)
+        : OpeningGridPoint(midX, midY);
+
+    setState(() {
+      _activeIsLeft = isLeft;
+      _profile = insertJambVertexAt(_profile, isLeft, segIndex + 1, midPt);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Nuovo punto P${segIndex + 2} inserito su lato — trascinalo per posizionarlo',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _insertRelativeVertex({
+    required bool isLeft,
+    required int index,
+    required bool before,
+  }) {
+    final verts = isLeft ? _profile.leftVertices : _profile.rightVertices;
+    if (index < 0 || index >= verts.length) return;
+
+    if (before && index > 0) {
+      _splitSegmentWithVertex(isLeft, index - 1);
+      return;
+    }
+    if (!before && index < verts.length - 1) {
+      _splitSegmentWithVertex(isLeft, index);
+      return;
+    }
+
+    final anchor = verts[index];
+    double stepX = isLeft ? -1.0 : 1.0;
+    double stepY = 0.0;
+    if (verts.length >= 2) {
+      final other = before ? verts[1] : verts[verts.length - 2];
+      final dx = anchor.x - other.x;
+      final dy = anchor.y - other.y;
+      if (dx.abs() >= dy.abs() && dx.abs() > 1e-4) {
+        stepX = dx > 0 ? 1.0 : -1.0;
+        stepY = 0.0;
+      } else if (dy.abs() > 1e-4) {
+        stepX = 0.0;
+        stepY = dy > 0 ? 1.0 : -1.0;
+      }
+    }
+
+    bool isOccupied(OpeningGridPoint candidate) => verts.any(
+          (v) =>
+              (v.x - candidate.x).abs() < 1e-4 &&
+              (v.y - candidate.y).abs() < 1e-4,
+        );
+
+    OpeningGridPoint newPt = OpeningGridPoint(anchor.x + stepX, anchor.y + stepY);
+    if (isOccupied(newPt)) {
+      final alternatives = [
+        OpeningGridPoint(anchor.x, anchor.y - 1),
+        OpeningGridPoint(anchor.x, anchor.y + 1),
+        OpeningGridPoint(anchor.x - 1, anchor.y),
+        OpeningGridPoint(anchor.x + 1, anchor.y),
+      ];
+      for (final alt in alternatives) {
+        if (!isOccupied(alt)) {
+          newPt = alt;
+          break;
+        }
+      }
+    }
+
+    final targetIdx = before ? 0 : verts.length;
+
+    setState(() {
+      _activeIsLeft = isLeft;
+      _prependMode = before;
+      _profile = insertJambVertexAt(_profile, isLeft, targetIdx, newPt);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          before
+              ? 'Aggiunto nuovo P1 a monte — trascinalo sulla griglia'
+              : 'Aggiunto nuovo P${verts.length + 1} a valle — trascinalo sulla griglia',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _openVertexQuickMenu(({bool isLeft, int index}) target) async {
+    if (widget.isClosed) return;
+    final verts =
+        target.isLeft ? _profile.leftVertices : _profile.rightVertices;
+    if (target.index < 0 || target.index >= verts.length) return;
+    final sideName = target.isLeft ? 'Sagoma Sinistra' : 'Sagoma Destra';
+    final ptLabel = 'P${target.index + 1}';
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (bCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Vertice $ptLabel — $sideName',
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.arrow_upward, color: Color(0xFF0F766E)),
+                title: Text(target.index == 0
+                    ? 'Aggiungi punto a monte (prima di $ptLabel)'
+                    : 'Inserisci punto prima di $ptLabel'),
+                onTap: () => Navigator.of(bCtx).pop('BEFORE'),
+              ),
+              ListTile(
+                dense: true,
+                leading:
+                    const Icon(Icons.arrow_downward, color: Color(0xFF2563EB)),
+                title: Text(target.index == verts.length - 1
+                    ? 'Aggiungi punto a valle (dopo $ptLabel)'
+                    : 'Inserisci punto dopo $ptLabel'),
+                onTap: () => Navigator.of(bCtx).pop('AFTER'),
+              ),
+              ListTile(
+                dense: true,
+                leading:
+                    const Icon(Icons.delete_outline, color: Color(0xFFDC2626)),
+                title: Text(
+                  'Elimina vertice $ptLabel',
+                  style: const TextStyle(color: Color(0xFFDC2626)),
+                ),
+                onTap: () => Navigator.of(bCtx).pop('DELETE'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == 'BEFORE') {
+      _insertRelativeVertex(
+          isLeft: target.isLeft, index: target.index, before: true);
+    } else if (action == 'AFTER') {
+      _insertRelativeVertex(
+          isLeft: target.isLeft, index: target.index, before: false);
+    } else if (action == 'DELETE') {
+      _removeVertex(target);
+    }
+  }
+
   void _saveAndClose() {
     Navigator.of(context).pop(
       _profile.copyWith(notes: _notesCtrl.text.trim()),
@@ -652,7 +849,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(
-            'Sagoma Griglia — ${isDoor ? "Porta" : "Finestra"} ${widget.opening.label} (${widget.wallCode})',
+            'SPALLA LUCI — ${isDoor ? "Porta" : "Finestra"} ${widget.opening.label} (${widget.wallCode})',
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           actions: [
@@ -734,77 +931,127 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                     ),
                     if (!widget.isClosed) ...[
                       const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(Icons.first_page, size: 15),
+                            label: const Text('A monte (prima di P1)',
+                                style: TextStyle(fontSize: 11.5)),
+                            selected: _prependMode,
+                            onSelected: (_) =>
+                                setState(() => _prependMode = true),
+                          ),
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(Icons.last_page, size: 15),
+                            label: Text(
+                              activeVerts.isEmpty
+                                  ? 'A valle (dopo ultimo)'
+                                  : 'A valle (dopo P${activeVerts.length})',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: !_prependMode,
+                            onSelected: (_) =>
+                                setState(() => _prependMode = false),
+                          ),
+                          if (activeVerts.isNotEmpty)
                             OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                               ),
-                              onPressed: activeVerts.isEmpty
-                                  ? null
-                                  : () => setState(() {
-                                        _profile = undoLastJambVertex(
-                                            _profile, _activeIsLeft);
-                                      }),
-                              icon: const Icon(Icons.undo, size: 16),
-                              label: const Text('Annulla ultimo punto'),
+                              onPressed: () =>
+                                  _removeVertex((isLeft: _activeIsLeft, index: 0)),
+                              icon: const Icon(Icons.backspace_outlined, size: 14),
+                              label: const Text(
+                                'Elimina P1',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
                             ),
-                            const SizedBox(width: 8),
-                            FilledButton.tonalIcon(
-                              style: FilledButton.styleFrom(
+                          if (activeVerts.length >= 2)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
-                                backgroundColor: _crossSpanMode
-                                    ? _spanColor
-                                    : _spanColor.withAlpha(24),
-                                foregroundColor:
-                                    _crossSpanMode ? Colors.white : _spanColor,
                               ),
-                              onPressed: (_profile.leftVertices.isEmpty ||
-                                      _profile.rightVertices.isEmpty)
-                                  ? null
-                                  : () => setState(() {
-                                        _crossSpanMode = !_crossSpanMode;
-                                        _pendingCrossFirst = null;
-                                      }),
-                              icon: const Icon(Icons.linear_scale, size: 16),
+                              onPressed: () => _removeVertex((
+                                isLeft: _activeIsLeft,
+                                index: activeVerts.length - 1,
+                              )),
+                              icon: const Icon(Icons.undo, size: 14),
                               label: Text(
-                                _crossSpanMode
-                                    ? 'Annulla Quota Luce / Diagonale'
-                                    : 'Quota Luce / Diagonale',
+                                'Elimina P${activeVerts.length}',
+                                style: const TextStyle(fontSize: 11.5),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            if (activeVerts.isNotEmpty)
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  foregroundColor: const Color(0xFFDC2626),
-                                ),
-                                onPressed: () => setState(() {
-                                  if (_activeIsLeft) {
-                                    _profile = _profile.copyWith(
-                                      leftVertices: const [],
-                                      leftSegmentMeasures: const {},
-                                      crossSpans: const [],
-                                    );
-                                  } else {
-                                    _profile = _profile.copyWith(
-                                      rightVertices: const [],
-                                      rightSegmentMeasures: const {},
-                                      crossSpans: const [],
-                                    );
-                                  }
-                                }),
-                                icon: const Icon(Icons.delete_sweep_outlined,
-                                    size: 16),
-                                label: Text(
-                                  'Svuota ${_activeIsLeft ? "SX" : "DX"}',
-                                ),
+                          if (activeVerts.length >= 2)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
                               ),
-                          ],
-                        ),
+                              onPressed: () => setState(() {
+                                _profile = reverseJambVertices(
+                                    _profile, _activeIsLeft);
+                              }),
+                              icon: const Icon(Icons.swap_vert, size: 15),
+                              label: const Text('Inverti verso',
+                                  style: TextStyle(fontSize: 11.5)),
+                            ),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              backgroundColor: _crossSpanMode
+                                  ? _spanColor
+                                  : _spanColor.withAlpha(24),
+                              foregroundColor:
+                                  _crossSpanMode ? Colors.white : _spanColor,
+                            ),
+                            onPressed: (_profile.leftVertices.isEmpty ||
+                                    _profile.rightVertices.isEmpty)
+                                ? null
+                                : () => setState(() {
+                                      _crossSpanMode = !_crossSpanMode;
+                                      _pendingCrossFirst = null;
+                                    }),
+                            icon: const Icon(Icons.linear_scale, size: 15),
+                            label: Text(
+                              _crossSpanMode
+                                  ? 'Annulla Quota Luce / Diagonale'
+                                  : 'Quota Luce / Diagonale',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          if (activeVerts.isNotEmpty)
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: const Color(0xFFDC2626),
+                              ),
+                              onPressed: () => setState(() {
+                                if (_activeIsLeft) {
+                                  _profile = _profile.copyWith(
+                                    leftVertices: const [],
+                                    leftSegmentMeasures: const {},
+                                    crossSpans: const [],
+                                  );
+                                } else {
+                                  _profile = _profile.copyWith(
+                                    rightVertices: const [],
+                                    rightSegmentMeasures: const {},
+                                    crossSpans: const [],
+                                  );
+                                }
+                              }),
+                              icon: const Icon(Icons.delete_sweep_outlined,
+                                  size: 15),
+                              label: Text(
+                                'Svuota ${_activeIsLeft ? "SX" : "DX"}',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                     if (_crossSpanMode)
@@ -862,6 +1109,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                         _cancelTimers();
                         _pointerDownLocal = ev.localPosition;
                         _pointerMoved = false;
+                        _deletedByLongPress = false;
                         _pendingSegmentTap = null;
                         _pendingCrossTap = null;
                         _placingWithLoupe = false;
@@ -886,6 +1134,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                             const Duration(milliseconds: 520),
                             () {
                               if (!mounted || _pointerMoved) return;
+                              _deletedByLongPress = true;
                               _removeVertex(vHit);
                             },
                           );
@@ -919,7 +1168,11 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                         );
                       },
                       onPointerMove: (ev) {
-                        if (widget.isClosed || _crossSpanMode) return;
+                        if (widget.isClosed ||
+                            _crossSpanMode ||
+                            _deletedByLongPress) {
+                          return;
+                        }
                         if (_pointerDownLocal != null &&
                             (ev.localPosition - _pointerDownLocal!).distance >
                                 9.0) {
@@ -956,18 +1209,30 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                       },
                       onPointerUp: (ev) {
                         _cancelTimers();
+                        if (_deletedByLongPress) {
+                          _deletedByLongPress = false;
+                          _pointerDownLocal = null;
+                          return;
+                        }
                         if (widget.isClosed || _crossSpanMode) {
                           _pointerDownLocal = null;
                           return;
                         }
 
                         if (_dragVertex != null) {
+                          final tappedVertex =
+                              (!_pointerMoved && !_deletedByLongPress)
+                                  ? _dragVertex
+                                  : null;
                           setState(() {
                             _dragVertex = null;
                             _loupePointerLocal = null;
                             _loupeSnappedGrid = null;
                           });
                           _pointerDownLocal = null;
+                          if (tappedVertex != null) {
+                            _openVertexQuickMenu(tappedVertex);
+                          }
                           return;
                         }
 
@@ -999,8 +1264,12 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                           final pt = _loupeSnappedGrid ??
                               _snapPxToGrid(ev.localPosition, g);
                           setState(() {
-                            _profile =
-                                addJambVertex(_profile, _activeIsLeft, pt);
+                            _profile = addJambVertex(
+                              _profile,
+                              _activeIsLeft,
+                              pt,
+                              atStart: _prependMode,
+                            );
                             _placingWithLoupe = false;
                             _loupePointerLocal = null;
                             _loupeSnappedGrid = null;
@@ -1027,6 +1296,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                             painter: _JambGridPainter(
                               profile: _profile,
                               activeIsLeft: _activeIsLeft,
+                              prependMode: _prependMode,
                               minGx: g.minGx,
                               maxGx: g.maxGx,
                               minGy: g.minGy,
@@ -1044,7 +1314,9 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                                       : _rightColor,
                               loupeLabel: _dragVertex != null
                                   ? 'P${_dragVertex!.index + 1}'
-                                  : 'P${activeVerts.length + 1}',
+                                  : (_prependMode && activeVerts.isNotEmpty
+                                      ? 'Monte'
+                                      : 'P${activeVerts.length + 1}'),
                             ),
                             child: const SizedBox.expand(),
                           ),
@@ -1135,7 +1407,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'Tocca incroci per aggiungere vertici · Tieni premuto o trascina per usare la lente · Tocco lungo su vertice per eliminarlo · Tocca un lato per la misura',
+                      'Tocca incroci per aggiungere a monte (Prima di P1) o a valle (Dopo ultimo) · Tocca un vertice per menu rapido o tienilo premuto per eliminarlo · Tocca un lato per quota o per inserire un punto',
                       style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     ),
                     const SizedBox(height: 6),
@@ -1249,6 +1521,7 @@ class _JambGridPainter extends CustomPainter {
 
   final OpeningJambProfile profile;
   final bool activeIsLeft;
+  final bool prependMode;
   final int minGx;
   final int maxGx;
   final int minGy;
@@ -1265,6 +1538,7 @@ class _JambGridPainter extends CustomPainter {
   _JambGridPainter({
     required this.profile,
     required this.activeIsLeft,
+    required this.prependMode,
     required this.minGx,
     required this.maxGx,
     required this.minGy,
@@ -1330,12 +1604,39 @@ class _JambGridPainter extends CustomPainter {
     }
 
     void drawTag(Offset pos, String txt, Color col, {bool faint = false}) {
+      if (faint && txt == '+') {
+        final r = 7.5 / badgeScale;
+        canvas.drawCircle(
+          pos,
+          r,
+          Paint()..color = Colors.white.withAlpha(235),
+        );
+        canvas.drawCircle(
+          pos,
+          r,
+          Paint()
+            ..color = col.withAlpha(145)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.1 / badgeScale,
+        );
+        final arm = 3.2 / badgeScale;
+        final plusPaint = Paint()
+          ..color = col.withAlpha(210)
+          ..strokeWidth = 1.4 / badgeScale
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(
+            Offset(pos.dx - arm, pos.dy), Offset(pos.dx + arm, pos.dy), plusPaint);
+        canvas.drawLine(
+            Offset(pos.dx, pos.dy - arm), Offset(pos.dx, pos.dy + arm), plusPaint);
+        return;
+      }
+
       final tp = TextPainter(
         text: TextSpan(
           text: txt,
           style: TextStyle(
             color: faint ? const Color(0xFF64748B) : col,
-            fontSize: (faint ? 10.0 : 11.5) / badgeScale,
+            fontSize: (faint ? 10.0 : 11.0) / badgeScale,
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -1343,12 +1644,12 @@ class _JambGridPainter extends CustomPainter {
       )..layout();
       final rect = Rect.fromCenter(
         center: pos,
-        width: tp.width + 10.0 / badgeScale,
-        height: tp.height + 5.0 / badgeScale,
+        width: tp.width + 9.0 / badgeScale,
+        height: tp.height + 4.0 / badgeScale,
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, Radius.circular(5.0 / badgeScale)),
-        Paint()..color = Colors.white.withAlpha(235),
+        Paint()..color = Colors.white.withAlpha(238),
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, Radius.circular(5.0 / badgeScale)),
@@ -1414,7 +1715,7 @@ class _JambGridPainter extends CustomPainter {
           if (val.isNotEmpty) {
             drawTag(mid, '$val ${profile.unit}', color);
           } else {
-            drawTag(mid, '+ quota', color, faint: true);
+            drawTag(mid, '+', color, faint: true);
           }
         }
       }
@@ -1423,19 +1724,34 @@ class _JambGridPainter extends CustomPainter {
       if (previewGridPoint != null && activeIsLeft == isLeftSide) {
         final previewPx = _toPx(previewGridPoint!);
         if (verts.isNotEmpty) {
+          final anchorPx = _toPx(prependMode ? verts.first : verts.last);
           canvas.drawLine(
-            _toPx(verts.last),
+            anchorPx,
             previewPx,
             Paint()
-              ..color = color.withAlpha(140)
-              ..strokeWidth = 2.2
+              ..color = color.withAlpha(155)
+              ..strokeWidth = 2.4
               ..strokeCap = StrokeCap.round,
           );
         }
         canvas.drawCircle(
           previewPx,
           8.5,
-          Paint()..color = color.withAlpha(180),
+          Paint()..color = color.withAlpha(185),
+        );
+      }
+
+      // Active insertion endpoint halo (shows whether next tap adds at P1 or last point)
+      if (activeIsLeft == isLeftSide && verts.isNotEmpty) {
+        final activeEndIdx = prependMode ? 0 : verts.length - 1;
+        final endPx = _toPx(verts[activeEndIdx]);
+        canvas.drawCircle(
+          endPx,
+          12.5,
+          Paint()
+            ..color = color.withAlpha(90)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
         );
       }
 
@@ -1451,10 +1767,10 @@ class _JambGridPainter extends CustomPainter {
             Paint()..color = _spanColor.withAlpha(70),
           );
         }
-        canvas.drawCircle(p, 8.5, Paint()..color = color);
+        canvas.drawCircle(p, 8.2, Paint()..color = color);
         canvas.drawCircle(
           p,
-          8.5,
+          8.2,
           Paint()
             ..color = Colors.white
             ..style = PaintingStyle.stroke
@@ -1472,7 +1788,7 @@ class _JambGridPainter extends CustomPainter {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        tp.paint(canvas, Offset(p.dx - tp.width / 2, p.dy - 21.0 / badgeScale));
+        tp.paint(canvas, Offset(p.dx - tp.width / 2, p.dy - 20.0 / badgeScale));
       }
     }
 
@@ -1600,6 +1916,7 @@ class _JambGridPainter extends CustomPainter {
   bool shouldRepaint(covariant _JambGridPainter old) =>
       old.profile != profile ||
       old.activeIsLeft != activeIsLeft ||
+      old.prependMode != prependMode ||
       old.pendingCrossFirst != pendingCrossFirst ||
       old.previewGridPoint != previewGridPoint ||
       old.loupePointer != loupePointer ||

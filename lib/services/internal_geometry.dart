@@ -2846,22 +2846,130 @@ Future<Uint8List?> renderRoomSchematicPlanPng(
   return bd?.buffer.asUint8List();
 }
 
-OpeningJambProfile addJambVertex(
+OpeningJambProfile insertJambVertexAt(
   OpeningJambProfile profile,
   bool isLeft,
+  int index,
   OpeningGridPoint pt,
 ) {
   final list = isLeft ? [...profile.leftVertices] : [...profile.rightVertices];
-  if (list.isNotEmpty) {
-    final last = list.last;
-    if ((last.x - pt.x).abs() < 1e-4 && (last.y - pt.y).abs() < 1e-4) {
+  if (index < 0) index = 0;
+  if (index > list.length) index = list.length;
+
+  if (index > 0 && index - 1 < list.length) {
+    final prev = list[index - 1];
+    if ((prev.x - pt.x).abs() < 1e-4 && (prev.y - pt.y).abs() < 1e-4) {
       return profile;
     }
   }
-  list.add(pt);
+  if (index < list.length) {
+    final next = list[index];
+    if ((next.x - pt.x).abs() < 1e-4 && (next.y - pt.y).abs() < 1e-4) {
+      return profile;
+    }
+  }
+
+  final oldSegMap =
+      isLeft ? profile.leftSegmentMeasures : profile.rightSegmentMeasures;
+  list.insert(index, pt);
+
+  final nextSegMap = <String, String>{};
+  for (final e in oldSegMap.entries) {
+    final sIdx = int.tryParse(e.key);
+    if (sIdx == null || e.value.trim().isEmpty) continue;
+    if (index == 0) {
+      // Prepended: all segment indices shift by +1
+      nextSegMap['${sIdx + 1}'] = e.value;
+    } else if (index >= list.length - 1) {
+      // Appended at end: existing segment indices unchanged
+      nextSegMap['$sIdx'] = e.value;
+    } else {
+      // Inserted in middle: segments before index-1 unchanged; segment at index-1 split; segments from index shift +1
+      if (sIdx < index - 1) {
+        nextSegMap['$sIdx'] = e.value;
+      } else if (sIdx >= index) {
+        nextSegMap['${sIdx + 1}'] = e.value;
+      }
+    }
+  }
+
+  final nextSpans = <OpeningCrossSpan>[];
+  for (final sp in profile.crossSpans) {
+    final sideIdx = isLeft ? sp.leftVertexIndex : sp.rightVertexIndex;
+    final shifted = sideIdx >= index ? sideIdx + 1 : sideIdx;
+    nextSpans.add(isLeft
+        ? sp.copyWith(leftVertexIndex: shifted)
+        : sp.copyWith(rightVertexIndex: shifted));
+  }
+
   return isLeft
-      ? profile.copyWith(leftVertices: list)
-      : profile.copyWith(rightVertices: list);
+      ? profile.copyWith(
+          leftVertices: list,
+          leftSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        )
+      : profile.copyWith(
+          rightVertices: list,
+          rightSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        );
+}
+
+OpeningJambProfile addJambVertex(
+  OpeningJambProfile profile,
+  bool isLeft,
+  OpeningGridPoint pt, {
+  bool atStart = false,
+}) {
+  final list = isLeft ? profile.leftVertices : profile.rightVertices;
+  if (atStart) {
+    return insertJambVertexAt(profile, isLeft, 0, pt);
+  } else {
+    return insertJambVertexAt(profile, isLeft, list.length, pt);
+  }
+}
+
+OpeningJambProfile reverseJambVertices(
+  OpeningJambProfile profile,
+  bool isLeft,
+) {
+  final list = isLeft ? [...profile.leftVertices] : [...profile.rightVertices];
+  if (list.length < 2) return profile;
+  final reversedList = list.reversed.toList();
+  final n = list.length;
+  final oldSegMap =
+      isLeft ? profile.leftSegmentMeasures : profile.rightSegmentMeasures;
+
+  final nextSegMap = <String, String>{};
+  for (final e in oldSegMap.entries) {
+    final sIdx = int.tryParse(e.key);
+    if (sIdx == null || e.value.trim().isEmpty) continue;
+    final newSIdx = (n - 2) - sIdx;
+    if (newSIdx >= 0 && newSIdx < n - 1) {
+      nextSegMap['$newSIdx'] = e.value;
+    }
+  }
+
+  final nextSpans = <OpeningCrossSpan>[];
+  for (final sp in profile.crossSpans) {
+    final sideIdx = isLeft ? sp.leftVertexIndex : sp.rightVertexIndex;
+    final newSideIdx = (n - 1) - sideIdx;
+    nextSpans.add(isLeft
+        ? sp.copyWith(leftVertexIndex: newSideIdx)
+        : sp.copyWith(rightVertexIndex: newSideIdx));
+  }
+
+  return isLeft
+      ? profile.copyWith(
+          leftVertices: reversedList,
+          leftSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        )
+      : profile.copyWith(
+          rightVertices: reversedList,
+          rightSegmentMeasures: nextSegMap,
+          crossSpans: nextSpans,
+        );
 }
 
 OpeningJambProfile moveJambVertex(
@@ -3263,8 +3371,8 @@ Future<Uint8List?> renderOpeningJambProfilePng(
   );
   paintText(
     jp.notes.trim().isNotEmpty
-        ? 'Note sagoma: ${jp.notes.trim()}'
-        : 'Rilievo Sagoma Luce (Spallette / Sguinci / Trombature) — Rilievo Disto',
+        ? 'Note SPALLA LUCI: ${jp.notes.trim()}'
+        : 'SPALLA LUCI (Spallette / Sguinci / Trombature) — Rilievo Disto',
     const Offset(24, height - 35),
     const TextStyle(
       color: Color(0xFF334155),
@@ -3417,65 +3525,96 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
     n2 = math.max(0, totalTreads - n1);
     final l1 = n1 * treadDepth;
     final l2 = n2 * treadDepth;
-    bboxW = width + l2;
-    bboxH = width + l1;
-    cx = bboxW / 2.0;
-    cy = bboxH / 2.0;
 
-    // Standard L: flight 1 climbs upward (-y) to landing [0..W, 0..W],
-    // flight 2 turns right (+x) along [W..W+L2, 0..W].
-    // Mirrored flips x around center so flight 2 turns left (ad L rovesciata).
+    final turnDeg = stair.turnAngleDeg.clamp(35.0, 145.0);
+    final phi = (turnDeg * math.pi) / 180.0;
+    final sinPhi = math.sin(phi);
+    final cosPhi = math.cos(phi);
+    final tanHalf = math.tan(phi / 2.0);
+
+    // Landing outer corner intersection with x = 0
+    final yCorner = width * (1.0 - tanHalf);
+    final cornerOuter = Point2D(0, yCorner);
+    final cornerInner = Point2D(width, width);
+    final f2StartOut = Point2D(width * (1.0 - cosPhi), width * (1.0 - sinPhi));
+
     rawLanding = [
-      Point2D(0, 0),
-      Point2D(width, 0),
-      Point2D(width, width),
+      cornerOuter,
+      f2StartOut,
+      cornerInner,
       Point2D(0, width),
     ];
     final flight1Rect = [
       Point2D(0, width),
-      Point2D(width, width),
+      cornerInner,
       Point2D(width, width + l1),
       Point2D(0, width + l1),
     ];
     rawHits = [rawLanding, flight1Rect];
 
+    final f2EndIn = Point2D(width + l2 * sinPhi, width - l2 * cosPhi);
+    final f2EndOut = Point2D(f2EndIn.x - width * cosPhi, f2EndIn.y - width * sinPhi);
+
     if (n2 > 0) {
       rawOuter = [
-        Point2D(0, 0),
-        Point2D(width + l2, 0),
-        Point2D(width + l2, width),
-        Point2D(width, width),
+        cornerOuter,
+        f2EndOut,
+        f2EndIn,
+        cornerInner,
         Point2D(width, width + l1),
         Point2D(0, width + l1),
       ];
       rawHits.add([
-        Point2D(width, 0),
-        Point2D(width + l2, 0),
-        Point2D(width + l2, width),
-        Point2D(width, width),
+        f2StartOut,
+        f2EndOut,
+        f2EndIn,
+        cornerInner,
       ]);
     } else {
       rawOuter = [
-        Point2D(0, 0),
-        Point2D(width, 0),
+        cornerOuter,
+        f2StartOut,
+        cornerInner,
         Point2D(width, width + l1),
         Point2D(0, width + l1),
       ];
     }
+
+    // Compute bounding center from raw outer polygon
+    double minX = rawOuter.first.x, maxX = rawOuter.first.x;
+    double minY = rawOuter.first.y, maxY = rawOuter.first.y;
+    for (final p in rawOuter) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    bboxW = math.max(0.1, maxX - minX);
+    bboxH = math.max(0.1, maxY - minY);
+    cx = (minX + maxX) / 2.0;
+    cy = (minY + maxY) / 2.0;
 
     for (int k = 0; k < n1; k++) {
       final y = width + k * treadDepth;
       rawTreads.add((Point2D(0, y), Point2D(width, y)));
     }
     for (int k = 0; k < n2; k++) {
-      final x = width + k * treadDepth;
-      rawTreads.add((Point2D(x, 0), Point2D(x, width)));
+      final s = k * treadDepth;
+      final tin = Point2D(width + s * sinPhi, width - s * cosPhi);
+      final tout = Point2D(tin.x - width * cosPhi, tin.y - width * sinPhi);
+      rawTreads.add((tout, tin));
     }
 
     final startPt = Point2D(width / 2.0, width + l1 - 0.5 * treadDepth);
-    final cornerPt = Point2D(width / 2.0, width / 2.0);
+    final cornerPt = Point2D(
+      (cornerOuter.x + cornerInner.x) / 2.0,
+      (cornerOuter.y + cornerInner.y) / 2.0,
+    );
     final endPt = n2 > 0
-        ? Point2D(width + l2 - 0.25 * treadDepth, width / 2.0)
+        ? Point2D(
+            (f2EndOut.x + f2EndIn.x) / 2.0 - 0.25 * treadDepth * sinPhi,
+            (f2EndOut.y + f2EndIn.y) / 2.0 + 0.25 * treadDepth * cosPhi,
+          )
         : Point2D(width / 2.0, width * 0.25);
     rawWalk = [startPt, cornerPt, endPt];
     rawLabelCenter = cornerPt;

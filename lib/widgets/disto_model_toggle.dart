@@ -58,6 +58,7 @@ class DistoModelToggle extends StatelessWidget {
     required String label,
     required String assetPath,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final selected = selectedModel == model;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
@@ -80,28 +81,42 @@ class DistoModelToggle extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(3),
-                child: Image.asset(
-                  assetPath,
-                  width: 12,
-                  height: 18,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const Icon(
-                    Icons.straighten,
-                    size: 13,
-                    color: Color(0xFFE30613),
-                  ),
+              Image.asset(
+                'assets/disto_button_symbol.png',
+                width: 17,
+                height: 17,
+                errorBuilder: (_, __, ___) => const Icon(
+                  Icons.adjust,
+                  size: 15,
+                  color: Color(0xFFE30613),
                 ),
               ),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                  color: selected ? const Color(0xFFDC2626) : null,
-                ),
+              const SizedBox(width: 5),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Disto',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      height: 1.05,
+                      color: selected
+                          ? const Color(0xFFDC2626)
+                          : (isDark ? Colors.white70 : Colors.black87),
+                    ),
+                  ),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                      height: 1.05,
+                      color: selected ? const Color(0xFFDC2626) : null,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

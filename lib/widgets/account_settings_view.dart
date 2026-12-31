@@ -343,13 +343,14 @@ class _DistoThumbChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: Image.asset(
-                assetPath,
-                width: 16,
-                height: 24,
-                fit: BoxFit.cover,
+            Image.asset(
+              'assets/disto_button_symbol.png',
+              width: 20,
+              height: 20,
+              errorBuilder: (_, __, ___) => const Icon(
+                Icons.adjust,
+                size: 16,
+                color: Color(0xFFE30613),
               ),
             ),
             const SizedBox(width: 6),
@@ -357,13 +358,29 @@ class _DistoThumbChip extends StatelessWidget {
               const Icon(Icons.check, size: 13, color: Color(0xFFDC2626)),
               const SizedBox(width: 3),
             ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? const Color(0xFFDC2626) : null,
-              ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Disto',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.05,
+                    color: selected ? const Color(0xFFDC2626) : null,
+                  ),
+                ),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    height: 1.05,
+                    color: selected ? const Color(0xFFDC2626) : null,
+                  ),
+                ),
+              ],
             ),
           ],
         ),

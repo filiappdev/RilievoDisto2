@@ -838,8 +838,8 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                           icon: const Icon(Icons.grid_on, size: 15),
                           label: Text(
                             draftOp.hasJambProfile
-                                ? 'Sagoma (${draftOp.jambProfile!.leftVertices.length}+${draftOp.jambProfile!.rightVertices.length})'
-                                : 'Sagoma Griglia',
+                                ? 'SPALLA LUCI (${draftOp.jambProfile!.leftVertices.length}+${draftOp.jambProfile!.rightVertices.length})'
+                                : 'SPALLA LUCI',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 11.5),
                           ),

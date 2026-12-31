@@ -1654,18 +1654,21 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                     ),
                   ],
                   const SizedBox(width: 6),
-                  FilledButton.icon(
+                  FilledButton(
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFFE30613),
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 12),
+                          horizontal: 10, vertical: 6),
                       minimumSize: Size.zero,
                     ),
                     onPressed: widget.isClosed || _isReadingWallOcr
                         ? null
                         : () => _pickWallTotalPhoto(activeRoom, activeWall),
-                    icon: _isReadingWallOcr
-                        ? const SizedBox(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isReadingWallOcr)
+                          const SizedBox(
                             width: 14,
                             height: 14,
                             child: CircularProgressIndicator(
@@ -1673,14 +1676,47 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                               color: Colors.white,
                             ),
                           )
-                        : const Icon(Icons.camera_alt_outlined, size: 16),
-                    label: Text(
-                      _isReadingWallOcr
-                          ? 'OCR…'
-                          : (widget.distoModel == DistoModel.d5
-                              ? 'D5'
-                              : 'Classic'),
-                      style: const TextStyle(fontSize: 12),
+                        else
+                          Image.asset(
+                            'assets/disto_button_symbol.png',
+                            width: 20,
+                            height: 20,
+                            errorBuilder: (_, __, ___) => const Icon(
+                              Icons.camera_alt_outlined,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Disto',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                                height: 1.05,
+                              ),
+                            ),
+                            Text(
+                              _isReadingWallOcr
+                                  ? 'OCR…'
+                                  : (widget.distoModel == DistoModel.d5
+                                      ? 'D5'
+                                      : 'Classic'),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white,
+                                height: 1.05,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2680,17 +2716,20 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
             ),
         ],
         const SizedBox(width: 6),
-        FilledButton.icon(
+        FilledButton(
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFFE30613),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             minimumSize: Size.zero,
           ),
           onPressed: (widget.isClosed || widget.isReadingOcr)
               ? null
               : widget.onPickPhoto,
-          icon: widget.isReadingOcr
-              ? const SizedBox(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.isReadingOcr)
+                const SizedBox(
                   width: 14,
                   height: 14,
                   child: CircularProgressIndicator(
@@ -2698,10 +2737,43 @@ class _DiagonalInputRowState extends State<_DiagonalInputRow> {
                     color: Colors.white,
                   ),
                 )
-              : const Icon(Icons.camera_alt_outlined, size: 16),
-          label: Text(
-            widget.isReadingOcr ? 'OCR…' : modelLabel,
-            style: const TextStyle(fontSize: 12),
+              else
+                Image.asset(
+                  'assets/disto_button_symbol.png',
+                  width: 20,
+                  height: 20,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.camera_alt_outlined,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              const SizedBox(width: 6),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Disto',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                      height: 1.05,
+                    ),
+                  ),
+                  Text(
+                    widget.isReadingOcr ? 'OCR…' : modelLabel,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                      height: 1.05,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ],

@@ -243,7 +243,7 @@ class _UserManualSheetState extends State<_UserManualSheet> {
           'Modalità "Foto": carica la planimetria o foto del vano; i pin restano ancorati all\'immagine e porte/finestre vengono disegnate in proporzione lungo ciascun lato.',
           'Per ogni parete inserisci il totale oppure la catena parziali con "+ Muro", "+ Finestra" e "+ Porta" (puoi anche impostare spessore muro e portefinestre).',
           'Apri "Pianta: Porte, Finestre & Spessori" per trascinare porte e finestre sulla parete con aggiornamento automatico di "Verifica misure parziali", modificare spessori costanti o variabili da inizio a fine e controllare le diagonali (es. Diagonale 1: da A a C).',
-          'Su ogni porta o finestra puoi aprire "Foto & Quote" (foto intera/particolare con frecce colorate e note) e "Sagoma Griglia" (pianta dall\'alto INTERNO/ESTERNO su griglia con snap e lente di ingrandimento per Sagoma Sinistra, Sagoma Destra e Quota Luce / Diagonale).',
+          'Su ogni porta o finestra puoi aprire "Foto & Quote" (foto intera/particolare con frecce colorate e note) e "SPALLA LUCI" (pianta dall\'alto INTERNO/ESTERNO su griglia con snap e lente di ingrandimento per Sagoma Sinistra, Sagoma Destra, modifica a monte/valle e Quota Luce / Diagonale).',
         ],
       ),
       _ManualSectionCard(

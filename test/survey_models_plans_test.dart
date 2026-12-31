@@ -213,7 +213,7 @@ void main() {
       expect(clearedSegments.first.lengthM, '4.500');
     });
 
-    test('WallOpening salva e ripristina foto particolare, quote visibili e sagoma griglia', () {
+    test('WallOpening salva e ripristina foto particolare, quote visibili e SPALLA LUCI', () {
       var profile = const OpeningJambProfile(unit: 'cm');
       profile = addJambVertex(profile, true, const OpeningGridPoint(-3, -3));
       profile = addJambVertex(profile, true, const OpeningGridPoint(-3, 0));
@@ -504,6 +504,52 @@ void main() {
       final lMirror = lNormal.copyWith(mirrored: true);
       expect(hitTestRoomStair(const Point2D(-0.7, 0.7), lMirror), isFalse);
       expect(hitTestRoomStair(const Point2D(0.5, -0.5), lMirror), isTrue);
+
+      // Custom turn angle for L stair (e.g. 102 deg skewed wall)
+      final lSkew = lNormal.copyWith(turnAngleDeg: 102.0);
+      final restoredSkew = RoomStair.fromJson(lSkew.toJson());
+      expect(restoredSkew.turnAngleDeg, closeTo(102.0, 1e-6));
+      final gSkew = computeRoomStairGeometry(restoredSkew);
+      expect(gSkew.outerPolygon.length, 6);
+      expect(gSkew.treadLines.length, 8);
+    });
+
+    test('SPALLA LUCI inserisce a monte/valle, divide segmenti e inverte verso preservando quote', () {
+      var prof = const OpeningJambProfile(unit: 'cm');
+      prof = addJambVertex(prof, true, const OpeningGridPoint(0, 0));
+      prof = addJambVertex(prof, true, const OpeningGridPoint(0, 2));
+      prof = setJambSegmentMeasure(prof, true, 0, '20.0');
+      prof = addJambVertex(prof, false, const OpeningGridPoint(4, 0));
+      prof = upsertJambCrossSpan(
+        prof,
+        const OpeningCrossSpan(
+          id: 'c1',
+          leftVertexIndex: 1,
+          rightVertexIndex: 0,
+          label: 'L_int',
+          measure: '95.0',
+          unit: 'cm',
+        ),
+      );
+
+      // Prepend a monte (before P1) shifts segment measure 0->1 and crossSpan index 1->2
+      prof = addJambVertex(prof, true, const OpeningGridPoint(-2, 0), atStart: true);
+      expect(prof.leftVertices.length, 3);
+      expect(prof.leftVertices.first.x, -2);
+      expect(prof.leftSegmentMeasures['1'], '20.0');
+      expect(prof.crossSpans.first.leftVertexIndex, 2);
+
+      // Split segment 0 inserts middle point and shifts subsequent indices
+      prof = insertJambVertexAt(prof, true, 1, const OpeningGridPoint(-1, 0));
+      expect(prof.leftVertices.length, 4);
+      expect(prof.leftSegmentMeasures['2'], '20.0');
+      expect(prof.crossSpans.first.leftVertexIndex, 3);
+
+      // Reverse flips vertex order and preserves segment/span mapping
+      prof = reverseJambVertices(prof, true);
+      expect(prof.leftVertices.first.y, 2);
+      expect(prof.leftSegmentMeasures['0'], '20.0');
+      expect(prof.crossSpans.first.leftVertexIndex, 0);
     });
   });
 }

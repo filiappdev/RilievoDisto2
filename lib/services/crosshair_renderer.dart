@@ -635,36 +635,49 @@ void drawOpeningPhotoQuotesOverlay(
     );
     final qColor = Color(q.colorValue);
     final isSelected = selectedId != null && q.id == selectedId;
-    final strokeW = (isSelected ? 4.2 : 3.2) * scaleFactor;
+    final strokeW = (isSelected ? 2.1 : 1.5) * scaleFactor;
+
+    final delta = b - a;
+    final dist = delta.distance;
+    final arrowLen = dist > 4.0
+        ? math.min(13.0 * scaleFactor, dist * 0.40)
+        : 0.0;
+    final arrowWing = arrowLen * 0.48;
+
+    Offset lineStart = a;
+    Offset lineEnd = b;
+    if (dist > arrowLen * 1.6 && arrowLen > 0) {
+      final ux = delta.dx / dist;
+      final uy = delta.dy / dist;
+      final inset = arrowLen * 0.55;
+      lineStart = Offset(a.dx + ux * inset, a.dy + uy * inset);
+      lineEnd = Offset(b.dx - ux * inset, b.dy - uy * inset);
+    }
 
     // Dark outline halo so bright lines remain legible on bright or dark photos
     canvas.drawLine(
-      a,
-      b,
+      lineStart,
+      lineEnd,
       Paint()
-        ..color = Colors.black.withAlpha(190)
-        ..strokeWidth = strokeW + 2.6 * scaleFactor
-        ..strokeCap = StrokeCap.round,
+        ..color = Colors.black.withAlpha(200)
+        ..strokeWidth = strokeW + 1.5 * scaleFactor
+        ..strokeCap = StrokeCap.butt,
     );
     canvas.drawLine(
-      a,
-      b,
+      lineStart,
+      lineEnd,
       Paint()
         ..color = qColor
         ..strokeWidth = strokeW
-        ..strokeCap = StrokeCap.round,
+        ..strokeCap = StrokeCap.butt,
     );
 
-    // Arrowheads / perpendicular ticks at endpoints
-    final delta = b - a;
-    final dist = delta.distance;
+    // Solid filled arrowheads at endpoints (sharp tip, no circles/balls)
     if (dist > 4.0) {
       final ux = delta.dx / dist;
       final uy = delta.dy / dist;
       final px = -uy;
       final py = ux;
-      final arrowLen = 11.0 * scaleFactor;
-      final arrowWing = 5.5 * scaleFactor;
       for (final isStart in [true, false]) {
         final tip = isStart ? a : b;
         final dir = isStart ? 1.0 : -1.0;
@@ -680,33 +693,30 @@ void drawOpeningPhotoQuotesOverlay(
           back.dx - px * arrowWing,
           back.dy - py * arrowWing,
         );
-        final halo = Paint()
-          ..color = Colors.black.withAlpha(195)
-          ..strokeWidth = strokeW + 2.2 * scaleFactor
-          ..strokeCap = StrokeCap.round;
-        final colPaint = Paint()
-          ..color = qColor
-          ..strokeWidth = strokeW
-          ..strokeCap = StrokeCap.round;
-        canvas.drawLine(tip, w1, halo);
-        canvas.drawLine(tip, w2, halo);
-        canvas.drawLine(tip, w1, colPaint);
-        canvas.drawLine(tip, w2, colPaint);
-      }
-    }
 
-    // Endpoint handles
-    for (final ep in [a, b]) {
-      canvas.drawCircle(
-        ep,
-        (isSelected ? 7.5 : 5.5) * scaleFactor,
-        Paint()..color = Colors.black.withAlpha(200),
-      );
-      canvas.drawCircle(
-        ep,
-        (isSelected ? 5.8 : 4.0) * scaleFactor,
-        Paint()..color = qColor,
-      );
+        final arrowPath = Path()
+          ..moveTo(tip.dx, tip.dy)
+          ..lineTo(w1.dx, w1.dy)
+          ..lineTo(w2.dx, w2.dy)
+          ..close();
+
+        // Dark outline for contrast
+        canvas.drawPath(
+          arrowPath,
+          Paint()
+            ..color = Colors.black.withAlpha(215)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.1 * scaleFactor
+            ..strokeJoin = StrokeJoin.miter,
+        );
+        // Solid fill
+        canvas.drawPath(
+          arrowPath,
+          Paint()
+            ..color = qColor
+            ..style = PaintingStyle.fill,
+        );
+      }
     }
 
     // Label + optional note pill
