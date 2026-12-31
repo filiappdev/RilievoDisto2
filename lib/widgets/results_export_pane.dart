@@ -140,7 +140,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
               '${q.id}:${q.floorId}:${q.labelOverride ?? ""}:${q.x1M.toStringAsFixed(2)},${q.y1M.toStringAsFixed(2)}-${q.x2M.toStringAsFixed(2)},${q.y2M.toStringAsFixed(2)}')
           .join('|');
       final sig =
-          '${widget.activeProject.id}_${widget.activeProject.updatedAtMillis}_${floorsSig}_${roomsSig}_${passSig}_${quoteSig}';
+          '${widget.activeProject.id}_${widget.activeProject.updatedAtMillis}_${floorsSig}_${roomsSig}_${passSig}_$quoteSig';
       if (sig == _lastInternalSig) return;
       _lastInternalSig = sig;
       final floorById = {for (final f in data.floors) f.id: f.name};

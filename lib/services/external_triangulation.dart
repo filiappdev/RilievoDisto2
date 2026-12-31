@@ -1336,7 +1336,7 @@ String buildExternalTriangulationDxfString(
         'TESTI_QUOTE',
         (c.x! + p.x!) / 2.0,
         (c.y! + p.y!) / 2.0,
-        '${lk.distanceM.toStringAsFixed(3)}',
+        lk.distanceM.toStringAsFixed(3),
         txtH * 0.62,
       );
     }

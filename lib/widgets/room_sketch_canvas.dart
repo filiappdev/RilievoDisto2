@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
+import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
 import 'photo_preview_modal.dart';
 
@@ -1200,9 +1201,10 @@ class _RoomSketchPainter extends CustomPainter {
 
     // Walls (double-line scaled thickness when in DRAW mode with measures)
     final frames = displayData?.frames ?? const <OutwardWallFrame>[];
-    final hasFrames = displayData != null &&
-        displayData.isScaled &&
-        frames.length == pts.length;
+    final scaledData =
+        (displayData != null && displayData.isScaled && frames.length == pts.length)
+            ? displayData
+            : null;
 
     for (int i = 0; i < pts.length; i++) {
       final a = pts[i];
@@ -1212,17 +1214,17 @@ class _RoomSketchPainter extends CustomPainter {
       final ev = wall != null ? evaluateWallChain(wall) : null;
       final hasLen = ev?.effectiveLengthM != null;
 
-      if (hasFrames && displayData != null && wall != null) {
+      if (scaledData != null && wall != null) {
         final f = frames[i];
         final quad = Path()
-          ..moveTo(displayData.worldToPx(f.innerA).dx,
-              displayData.worldToPx(f.innerA).dy)
-          ..lineTo(displayData.worldToPx(f.innerB).dx,
-              displayData.worldToPx(f.innerB).dy)
-          ..lineTo(displayData.worldToPx(f.outerB).dx,
-              displayData.worldToPx(f.outerB).dy)
-          ..lineTo(displayData.worldToPx(f.outerA).dx,
-              displayData.worldToPx(f.outerA).dy)
+          ..moveTo(scaledData.worldToPx(f.innerA).dx,
+              scaledData.worldToPx(f.innerA).dy)
+          ..lineTo(scaledData.worldToPx(f.innerB).dx,
+              scaledData.worldToPx(f.innerB).dy)
+          ..lineTo(scaledData.worldToPx(f.outerB).dx,
+              scaledData.worldToPx(f.outerB).dy)
+          ..lineTo(scaledData.worldToPx(f.outerA).dx,
+              scaledData.worldToPx(f.outerA).dy)
           ..close();
         canvas.drawPath(
           quad,
@@ -1240,12 +1242,12 @@ class _RoomSketchPainter extends CustomPainter {
           ..color = lineColor
           ..strokeWidth = (isActive ? 2.2 : 1.5) / zoomCompensation;
         canvas.drawLine(
-            displayData.worldToPx(f.innerA),
-            displayData.worldToPx(f.innerB),
+            scaledData.worldToPx(f.innerA),
+            scaledData.worldToPx(f.innerB),
             linePaint);
         canvas.drawLine(
-            displayData.worldToPx(f.outerA),
-            displayData.worldToPx(f.outerB),
+            scaledData.worldToPx(f.outerA),
+            scaledData.worldToPx(f.outerB),
             linePaint);
 
         // Draw proportional doors & windows inside true wall thickness
@@ -1253,7 +1255,7 @@ class _RoomSketchPainter extends CustomPainter {
         for (final op in resolvedOps) {
           _drawScaledFrameOpening(
             canvas,
-            displayData,
+            scaledData,
             f,
             op,
             zoomCompensation: zoomCompensation,
@@ -1290,9 +1292,9 @@ class _RoomSketchPainter extends CustomPainter {
       if (drawWallBadges && wall != null) {
         final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
         var badgePos = mid;
-        if (hasFrames && displayData != null) {
+        if (scaledData != null) {
           final f = frames[i];
-          final edgeOut = f.averageThicknessM * displayData.scale + 16.0;
+          final edgeOut = f.averageThicknessM * scaledData.scale + 16.0;
           badgePos = Offset(
             mid.dx + f.outX * edgeOut,
             mid.dy + f.outY * edgeOut,

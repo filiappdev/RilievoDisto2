@@ -691,10 +691,11 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
               (op.kind == OpeningKind.porta ? '2.10' : '1.40');
           final hpStr =
               (hpVal != null && hpVal > 0) ? ' Hp ${hpVal.toStringAsFixed(2)}' : '';
+          final tAtMid = f.thicknessAtM(start + w / 2.0);
           final opTextDxf = _worldToDxf(
             Point2D(
-              f.innerA.x + f.ux * (start + w / 2.0) + f.outX * (t + 0.18),
-              f.innerA.y + f.uy * (start + w / 2.0) + f.outY * (t + 0.18),
+              f.innerA.x + f.ux * (start + w / 2.0) + f.outX * (tAtMid + 0.18),
+              f.innerA.y + f.uy * (start + w / 2.0) + f.outY * (tAtMid + 0.18),
             ),
             shiftX,
             shiftY,

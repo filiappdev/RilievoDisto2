@@ -149,10 +149,6 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
     );
   }
 
-  ImageSource get _pickerSrc => widget.photoSource == PhotoSource.gallery
-      ? ImageSource.gallery
-      : ImageSource.camera;
-
   Future<void> _pickRoomPhoto(
     InternalRoom room, {
     ImageSource? sourceOverride,
