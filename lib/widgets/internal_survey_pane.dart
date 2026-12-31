@@ -1078,9 +1078,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
   @override
   Widget build(BuildContext context) {
     final isDark = widget.isDarkTheme;
-    final cardBg = isDark ? const Color(0xFF1E1B18) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF1E1B18) : const Color(0xFFFCF8F2);
     final borderCol =
-        isDark ? const Color(0xFF332E29) : const Color(0xFFDCD8D0);
+        isDark ? const Color(0xFF332E29) : const Color(0xFFDECBB3);
 
     final floors = [...widget.internalData.floors]
       ..sort((a, b) => a.orderIndex.compareTo(b.orderIndex));
@@ -2182,7 +2182,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                 icon: const Icon(Icons.architecture,
                     size: 18, color: Color(0xFFE30613)),
                 label: const Text(
-                  'Pianta: Porte, Finestre & Spessori',
+                  'Pianta: Porte, Finestre, Scale & Spessori',
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -2735,12 +2735,16 @@ class _ModeChoiceCard extends StatelessWidget {
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: active
-              ? const Color(0xFFE30613).withAlpha(14)
+              ? (Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF3E3125)
+                  : const Color(0xFFEFE4D4))
               : Theme.of(context).colorScheme.surface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: active
-                ? const Color(0xFFE30613)
+                ? (Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFC4A582)
+                    : const Color(0xFFB5946D))
                 : Theme.of(context).dividerColor,
             width: active ? 1.5 : 1.0,
           ),

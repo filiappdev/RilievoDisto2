@@ -423,6 +423,89 @@ void main() {
       expect(cannotDropBelowTwo, isNull);
     });
   });
+
+  group('Scale interne (diritta, ad L, rovesciata, rotazione e JSON)', () {
+    test('serializzazione RoomStair e retrocompatibilita InternalRoom.fromJson', () {
+      const st = RoomStair(
+        id: 'st_1',
+        label: 'S1',
+        shape: StairShape.lShape,
+        xM: 2.5,
+        yM: 1.8,
+        rotationDeg: 90.0,
+        mirrored: true,
+        treadDepthM: '0.28',
+        treadCount: 12,
+        firstFlightTreads: 5,
+        widthM: '0.95',
+      );
+      final restored = RoomStair.fromJson(st.toJson());
+      expect(restored.id, 'st_1');
+      expect(restored.shape, StairShape.lShape);
+      expect(restored.rotationDeg, 90.0);
+      expect(restored.mirrored, isTrue);
+      expect(restored.treadDepthM, '0.28');
+      expect(restored.treadCount, 12);
+      expect(restored.firstFlightTreads, 5);
+      expect(restored.widthM, '0.95');
+
+      final legacyRoom = InternalRoom.fromJson({
+        'id': 'r_legacy',
+        'floorId': 'floor_0',
+        'name': 'Salotto',
+        'walls': [],
+        'diagonals': [],
+        'sketchVertices': [],
+        'updatedAtMillis': 1000,
+      });
+      expect(legacyRoom.stairs, isEmpty);
+    });
+
+    test('geometria scala diritta e ad L (rovesciata e hit-test)', () {
+      const straight = RoomStair(
+        id: 'st_d',
+        shape: StairShape.straight,
+        xM: 2.0,
+        yM: 2.0,
+        treadDepthM: '0.30',
+        treadCount: 10,
+        widthM: '1.00',
+      );
+      final gStraight = computeRoomStairGeometry(straight);
+      expect(gStraight.outerPolygon.length, 4);
+      expect(gStraight.treadLines.length, 9);
+      expect(gStraight.bboxWidthM, closeTo(1.0, 1e-6));
+      expect(gStraight.bboxHeightM, closeTo(3.0, 1e-6));
+      expect(hitTestRoomStair(const Point2D(2.0, 2.0), straight), isTrue);
+      expect(hitTestRoomStair(const Point2D(4.0, 2.0), straight), isFalse);
+
+      const lNormal = RoomStair(
+        id: 'st_l',
+        shape: StairShape.lShape,
+        xM: 0.0,
+        yM: 0.0,
+        treadDepthM: '0.25',
+        treadCount: 8,
+        firstFlightTreads: 4,
+        widthM: '1.00',
+      );
+      final gL = computeRoomStairGeometry(lNormal);
+      expect(gL.outerPolygon.length, 6);
+      expect(gL.landingPolygon, isNotNull);
+      expect(gL.treadLines.length, 8);
+      expect(gL.bboxWidthM, closeTo(2.0, 1e-6));
+      expect(gL.bboxHeightM, closeTo(2.0, 1e-6));
+      // Concave bottom-right corner (+0.7, +0.7) is outside normal L
+      expect(hitTestRoomStair(const Point2D(0.7, 0.7), lNormal), isFalse);
+      // Top-left landing (-0.5, -0.5) is inside normal L
+      expect(hitTestRoomStair(const Point2D(-0.5, -0.5), lNormal), isTrue);
+
+      // Mirrored L flips horizontal corner: (-0.7, +0.7) outside, (+0.5, -0.5) inside
+      final lMirror = lNormal.copyWith(mirrored: true);
+      expect(hitTestRoomStair(const Point2D(-0.7, 0.7), lMirror), isFalse);
+      expect(hitTestRoomStair(const Point2D(0.5, -0.5), lMirror), isTrue);
+    });
+  });
 }
 
 

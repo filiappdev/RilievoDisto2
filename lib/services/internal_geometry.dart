@@ -3279,4 +3279,276 @@ Future<Uint8List?> renderOpeningJambProfilePng(
   return bd?.buffer.asUint8List();
 }
 
+bool isPointInPolygon2D(Point2D pt, List<Point2D> poly) =>
+    _pointInPolygon2D(pt, poly);
+
+class RoomStairGeometry {
+  final List<Point2D> outerPolygon;
+  final List<Point2D>? landingPolygon;
+  final List<(Point2D, Point2D)> treadLines;
+  final List<Point2D> walkLine;
+  final Point2D firstStepCenter;
+  final Point2D arrowTip;
+  final Point2D arrowLeft;
+  final Point2D arrowRight;
+  final Point2D labelCenter;
+  final List<List<Point2D>> hitPolygons;
+  final double widthM;
+  final double treadDepthM;
+  final int treadCount;
+  final int firstFlightTreads;
+  final int secondFlightTreads;
+  final double bboxWidthM;
+  final double bboxHeightM;
+
+  const RoomStairGeometry({
+    required this.outerPolygon,
+    this.landingPolygon,
+    required this.treadLines,
+    required this.walkLine,
+    required this.firstStepCenter,
+    required this.arrowTip,
+    required this.arrowLeft,
+    required this.arrowRight,
+    required this.labelCenter,
+    required this.hitPolygons,
+    required this.widthM,
+    required this.treadDepthM,
+    required this.treadCount,
+    required this.firstFlightTreads,
+    required this.secondFlightTreads,
+    required this.bboxWidthM,
+    required this.bboxHeightM,
+  });
+
+  RoomStairGeometry mapPoints(Point2D Function(Point2D) fn) {
+    return RoomStairGeometry(
+      outerPolygon: outerPolygon.map(fn).toList(),
+      landingPolygon: landingPolygon?.map(fn).toList(),
+      treadLines: treadLines.map((seg) => (fn(seg.$1), fn(seg.$2))).toList(),
+      walkLine: walkLine.map(fn).toList(),
+      firstStepCenter: fn(firstStepCenter),
+      arrowTip: fn(arrowTip),
+      arrowLeft: fn(arrowLeft),
+      arrowRight: fn(arrowRight),
+      labelCenter: fn(labelCenter),
+      hitPolygons: hitPolygons.map((p) => p.map(fn).toList()).toList(),
+      widthM: widthM,
+      treadDepthM: treadDepthM,
+      treadCount: treadCount,
+      firstFlightTreads: firstFlightTreads,
+      secondFlightTreads: secondFlightTreads,
+      bboxWidthM: bboxWidthM,
+      bboxHeightM: bboxHeightM,
+    );
+  }
+}
+
+RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
+  final rawTread = parseNumericMeasureM(stair.treadDepthM) ?? 0.28;
+  final treadDepth = rawTread.clamp(0.08, 1.20).toDouble();
+  final rawWidth = parseNumericMeasureM(stair.widthM) ?? 0.90;
+  final width = rawWidth.clamp(0.30, 5.00).toDouble();
+  final totalTreads = stair.treadCount.clamp(1, 100);
+
+  final rad = (stair.rotationDeg * math.pi) / 180.0;
+  final cosA = math.cos(rad);
+  final sinA = math.sin(rad);
+
+  double cx = 0.0;
+  double cy = 0.0;
+  Point2D transformPt(Point2D p) {
+    double lx = p.x - cx;
+    final ly = p.y - cy;
+    if (stair.mirrored && stair.shape == StairShape.lShape) {
+      lx = -lx;
+    }
+    return Point2D(
+      stair.xM + lx * cosA - ly * sinA,
+      stair.yM + lx * sinA + ly * cosA,
+    );
+  }
+
+  List<Point2D> rawOuter;
+  List<Point2D>? rawLanding;
+  final rawTreads = <(Point2D, Point2D)>[];
+  List<Point2D> rawWalk;
+  List<List<Point2D>> rawHits;
+  Point2D rawLabelCenter;
+  int n1;
+  int n2;
+  double bboxW;
+  double bboxH;
+
+  if (stair.shape == StairShape.straight) {
+    n1 = totalTreads;
+    n2 = 0;
+    final length = totalTreads * treadDepth;
+    bboxW = width;
+    bboxH = length;
+    cx = width / 2.0;
+    cy = length / 2.0;
+
+    rawOuter = [
+      Point2D(0, 0),
+      Point2D(width, 0),
+      Point2D(width, length),
+      Point2D(0, length),
+    ];
+    rawHits = [rawOuter];
+    rawLanding = null;
+
+    for (int k = 1; k < totalTreads; k++) {
+      final y = k * treadDepth;
+      rawTreads.add((Point2D(0, y), Point2D(width, y)));
+    }
+
+    final startY = stair.mirrored ? 0.5 * treadDepth : length - 0.5 * treadDepth;
+    final endY = stair.mirrored ? length - 0.25 * treadDepth : 0.25 * treadDepth;
+    rawWalk = [
+      Point2D(width / 2.0, startY),
+      Point2D(width / 2.0, endY),
+    ];
+    rawLabelCenter = Point2D(width / 2.0, length / 2.0);
+  } else {
+    n1 = totalTreads <= 1
+        ? 1
+        : stair.firstFlightTreads.clamp(1, totalTreads - 1);
+    n2 = math.max(0, totalTreads - n1);
+    final l1 = n1 * treadDepth;
+    final l2 = n2 * treadDepth;
+    bboxW = width + l2;
+    bboxH = width + l1;
+    cx = bboxW / 2.0;
+    cy = bboxH / 2.0;
+
+    // Standard L: flight 1 climbs upward (-y) to landing [0..W, 0..W],
+    // flight 2 turns right (+x) along [W..W+L2, 0..W].
+    // Mirrored flips x around center so flight 2 turns left (ad L rovesciata).
+    rawLanding = [
+      Point2D(0, 0),
+      Point2D(width, 0),
+      Point2D(width, width),
+      Point2D(0, width),
+    ];
+    final flight1Rect = [
+      Point2D(0, width),
+      Point2D(width, width),
+      Point2D(width, width + l1),
+      Point2D(0, width + l1),
+    ];
+    rawHits = [rawLanding, flight1Rect];
+
+    if (n2 > 0) {
+      rawOuter = [
+        Point2D(0, 0),
+        Point2D(width + l2, 0),
+        Point2D(width + l2, width),
+        Point2D(width, width),
+        Point2D(width, width + l1),
+        Point2D(0, width + l1),
+      ];
+      rawHits.add([
+        Point2D(width, 0),
+        Point2D(width + l2, 0),
+        Point2D(width + l2, width),
+        Point2D(width, width),
+      ]);
+    } else {
+      rawOuter = [
+        Point2D(0, 0),
+        Point2D(width, 0),
+        Point2D(width, width + l1),
+        Point2D(0, width + l1),
+      ];
+    }
+
+    for (int k = 0; k < n1; k++) {
+      final y = width + k * treadDepth;
+      rawTreads.add((Point2D(0, y), Point2D(width, y)));
+    }
+    for (int k = 0; k < n2; k++) {
+      final x = width + k * treadDepth;
+      rawTreads.add((Point2D(x, 0), Point2D(x, width)));
+    }
+
+    final startPt = Point2D(width / 2.0, width + l1 - 0.5 * treadDepth);
+    final cornerPt = Point2D(width / 2.0, width / 2.0);
+    final endPt = n2 > 0
+        ? Point2D(width + l2 - 0.25 * treadDepth, width / 2.0)
+        : Point2D(width / 2.0, width * 0.25);
+    rawWalk = [startPt, cornerPt, endPt];
+    rawLabelCenter = cornerPt;
+  }
+
+  final outer = rawOuter.map(transformPt).toList();
+  final outerFinal = (stair.mirrored && stair.shape == StairShape.lShape)
+      ? outer.reversed.toList()
+      : outer;
+  final landing = rawLanding?.map(transformPt).toList();
+  final landingFinal =
+      (landing != null && stair.mirrored && stair.shape == StairShape.lShape)
+          ? landing.reversed.toList()
+          : landing;
+  final treadLines = rawTreads
+      .map((seg) => (transformPt(seg.$1), transformPt(seg.$2)))
+      .toList();
+  final walkLine = rawWalk.map(transformPt).toList();
+  final hits = rawHits.map((poly) {
+    final tp = poly.map(transformPt).toList();
+    return (stair.mirrored && stair.shape == StairShape.lShape)
+        ? tp.reversed.toList()
+        : tp;
+  }).toList();
+
+  final tip = walkLine.last;
+  final prev =
+      walkLine.length >= 2 ? walkLine[walkLine.length - 2] : walkLine.first;
+  final dx = tip.x - prev.x;
+  final dy = tip.y - prev.y;
+  final len = math.sqrt(dx * dx + dy * dy);
+  final ux = len > 1e-6 ? dx / len : 0.0;
+  final uy = len > 1e-6 ? dy / len : -1.0;
+  final px = -uy;
+  final py = ux;
+  final arrowLen = math.min(0.24, math.max(0.11, width * 0.22));
+  final arrowHalfW = arrowLen * 0.65;
+  final arrowLeft = Point2D(
+    tip.x - ux * arrowLen + px * arrowHalfW,
+    tip.y - uy * arrowLen + py * arrowHalfW,
+  );
+  final arrowRight = Point2D(
+    tip.x - ux * arrowLen - px * arrowHalfW,
+    tip.y - uy * arrowLen - py * arrowHalfW,
+  );
+
+  return RoomStairGeometry(
+    outerPolygon: outerFinal,
+    landingPolygon: landingFinal,
+    treadLines: treadLines,
+    walkLine: walkLine,
+    firstStepCenter: walkLine.first,
+    arrowTip: tip,
+    arrowLeft: arrowLeft,
+    arrowRight: arrowRight,
+    labelCenter: transformPt(rawLabelCenter),
+    hitPolygons: hits,
+    widthM: width,
+    treadDepthM: treadDepth,
+    treadCount: totalTreads,
+    firstFlightTreads: n1,
+    secondFlightTreads: n2,
+    bboxWidthM: bboxW,
+    bboxHeightM: bboxH,
+  );
+}
+
+bool hitTestRoomStair(Point2D worldPt, RoomStair stair) {
+  final geom = computeRoomStairGeometry(stair);
+  for (final poly in geom.hitPolygons) {
+    if (_pointInPolygon2D(worldPt, poly)) return true;
+  }
+  return false;
+}
+
 

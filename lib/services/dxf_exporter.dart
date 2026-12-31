@@ -29,6 +29,7 @@ class _PlacedRoomExportItem {
   final List<Point2D> innerVerts;
   final List<Point2D> outerCorners;
   final Point2D centroid;
+  final List<({RoomStair stair, RoomStairGeometry geom})> stairGeoms;
 
   const _PlacedRoomExportItem({
     required this.room,
@@ -37,6 +38,7 @@ class _PlacedRoomExportItem {
     required this.innerVerts,
     required this.outerCorners,
     required this.centroid,
+    this.stairGeoms = const [],
   });
 }
 
@@ -307,6 +309,15 @@ _PlacedRoomExportItem _buildRoomExportItem(
     );
   }).toList();
 
+  final stairGeoms = room.stairs
+      .map((s) => (
+            stair: s,
+            geom: computeRoomStairGeometry(s).mapPoints(
+              (p) => _rotatePointWorld(p, pivot, trans, cosA, sinA),
+            ),
+          ))
+      .toList();
+
   return _PlacedRoomExportItem(
     room: room,
     solved: solved,
@@ -314,6 +325,7 @@ _PlacedRoomExportItem _buildRoomExportItem(
     innerVerts: innerVerts,
     outerCorners: frames.map((f) => f.outerA).toList(),
     centroid: trans,
+    stairGeoms: stairGeoms,
   );
 }
 
@@ -560,11 +572,13 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
     final prefix = 'P${group.floorIdx}';
     final wallLayer = '${prefix}_MURI';
     final openingsLayer = '${prefix}_PORTE_FINESTRE';
+    final stairsLayer = '${prefix}_SCALE';
     final textLayer = '${prefix}_TESTI_QUOTE';
 
     layerDefs.addAll([
       (name: wallLayer, aci: palette.wallAci),
       (name: openingsLayer, aci: palette.openingsAci),
+      (name: stairsLayer, aci: 4),
       (name: textLayer, aci: palette.textAci),
     ]);
 
@@ -728,6 +742,48 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
         0.14,
         0.0,
       );
+
+      for (final sg in item.stairGeoms) {
+        final g = sg.geom;
+        if (g.outerPolygon.length >= 3) {
+          final polyDxf = g.outerPolygon
+              .map((p) => _worldToDxf(p, shiftX, shiftY))
+              .toList();
+          _pushLwPolyline(col, stairsLayer, polyDxf);
+        }
+        for (final seg in g.treadLines) {
+          _pushLine(
+            col,
+            stairsLayer,
+            _worldToDxf(seg.$1, shiftX, shiftY),
+            _worldToDxf(seg.$2, shiftX, shiftY),
+          );
+        }
+        if (g.walkLine.length >= 2) {
+          for (int k = 0; k < g.walkLine.length - 1; k++) {
+            _pushLine(
+              col,
+              stairsLayer,
+              _worldToDxf(g.walkLine[k], shiftX, shiftY),
+              _worldToDxf(g.walkLine[k + 1], shiftX, shiftY),
+            );
+          }
+          final tipDxf = _worldToDxf(g.arrowTip, shiftX, shiftY);
+          _pushLine(col, stairsLayer, tipDxf,
+              _worldToDxf(g.arrowLeft, shiftX, shiftY));
+          _pushLine(col, stairsLayer, tipDxf,
+              _worldToDxf(g.arrowRight, shiftX, shiftY));
+        }
+        final stLabelDxf = _worldToDxf(g.labelCenter, shiftX, shiftY);
+        _pushText(
+          col,
+          textLayer,
+          stLabelDxf,
+          '${sg.stair.label} ${sg.stair.treadCount}p',
+          0.10,
+          0.0,
+        );
+      }
     }
 
     // Export custom floor plan quotes (dimensions) for this floor

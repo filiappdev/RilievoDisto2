@@ -367,8 +367,27 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
       themeMode: _isDarkTheme ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(
         useMaterial3: true,
-        colorSchemeSeed: const Color(0xFFE30613),
-        scaffoldBackgroundColor: const Color(0xFFECEAE6),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFE30613),
+        ).copyWith(
+          surface: const Color(0xFFFCF8F2),
+          surfaceContainerLowest: const Color(0xFFFFFDF9),
+          surfaceContainerLow: const Color(0xFFF7F0E6),
+          surfaceContainer: const Color(0xFFF2E8DA),
+          surfaceContainerHigh: const Color(0xFFECE0D0),
+          surfaceContainerHighest: const Color(0xFFE5D7C4),
+          primaryContainer: const Color(0xFFEEE0CE),
+          onPrimaryContainer: const Color(0xFF3E2C1C),
+          secondaryContainer: const Color(0xFFF1E5D5),
+          onSecondaryContainer: const Color(0xFF3E2C1C),
+          tertiaryContainer: const Color(0xFFEFE4D4),
+          outlineVariant: const Color(0xFFD9C7B2),
+        ),
+        scaffoldBackgroundColor: const Color(0xFFF3ECE2),
+        cardTheme: const CardThemeData(
+          color: Color(0xFFFCF8F2),
+          surfaceTintColor: Colors.transparent,
+        ),
       ),
       darkTheme: ThemeData(
         useMaterial3: true,

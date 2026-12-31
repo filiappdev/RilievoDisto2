@@ -46,11 +46,15 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   Offset _panOffset = Offset.zero;
 
   OpeningKind? _draggingKind;
+  bool _draggingStair = false;
   Offset? _dragPointerLocal;
   ({int wallIndex, double offsetM, double widthM})? _snapPreview;
 
   ({int wallIndex, String openingId})? _selectedOpening;
   ({int wallIndex, String openingId})? _movingOpening;
+  String? _selectedStairId;
+  ({String stairId, Point2D startWorld, double origXM, double origYM})?
+      _movingStair;
   int? _selectedWallIndex;
 
   Offset? _lastPanPos;
@@ -204,8 +208,65 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     ));
     setState(() {
       _selectedOpening = (wallIndex: snap.wallIndex, openingId: newOp.id);
+      _selectedStairId = null;
       _selectedWallIndex = null;
     });
+  }
+
+  void _placeStairAtWorld(Point2D worldPt) {
+    final nextNum = _room.stairs.length + 1;
+    final newStair = RoomStair(
+      id: makeInternalId('st'),
+      label: 'S$nextNum',
+      shape: StairShape.straight,
+      xM: (worldPt.x * 100).round() / 100.0,
+      yM: (worldPt.y * 100).round() / 100.0,
+      rotationDeg: 0.0,
+      mirrored: false,
+      treadDepthM: '0.28',
+      treadCount: 12,
+      firstFlightTreads: 6,
+      widthM: '0.90',
+    );
+    _commit(_room.copyWith(
+      stairs: [..._room.stairs, newStair],
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
+    setState(() {
+      _selectedStairId = newStair.id;
+      _selectedOpening = null;
+      _selectedWallIndex = null;
+    });
+  }
+
+  String? _hitTestStair(
+    Offset pos,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    final ptWorld = _pxToWorld(pos, tf);
+    for (int i = _room.stairs.length - 1; i >= 0; i--) {
+      if (hitTestRoomStair(ptWorld, _room.stairs[i])) {
+        return _room.stairs[i].id;
+      }
+    }
+    return null;
+  }
+
+  void _updateStair(RoomStair updated) {
+    _commit(_room.copyWith(
+      stairs: _room.stairs
+          .map((s) => s.id == updated.id ? updated : s)
+          .toList(),
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
+  }
+
+  void _deleteStair(String stairId) {
+    _commit(_room.copyWith(
+      stairs: _room.stairs.where((s) => s.id != stairId).toList(),
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
+    setState(() => _selectedStairId = null);
   }
 
   List<_CadQuoteHitBox> _buildQuoteHitBoxes(
@@ -328,6 +389,17 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
       }
     }
 
+    // 1.5 Check placed stairs (drawn inside room)
+    final hitStairId = _hitTestStair(pos, tf);
+    if (hitStairId != null) {
+      setState(() {
+        _selectedStairId = hitStairId;
+        _selectedOpening = null;
+        _selectedWallIndex = null;
+      });
+      return;
+    }
+
     // 2. Check placed openings or walls
     final ptWorld = _pxToWorld(pos, tf);
     for (int i = 0; i < frames.length && i < _room.walls.length; i++) {
@@ -346,6 +418,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
               proj.distFromStartM <= op.offsetM + w + 0.12) {
             setState(() {
               _selectedOpening = (wallIndex: i, openingId: op.id);
+              _selectedStairId = null;
               _selectedWallIndex = null;
             });
             return;
@@ -355,6 +428,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
           setState(() {
             _selectedWallIndex = i;
             _selectedOpening = null;
+            _selectedStairId = null;
           });
           _openWallThicknessDialog(i);
         }
@@ -364,6 +438,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
 
     setState(() {
       _selectedOpening = null;
+      _selectedStairId = null;
       _selectedWallIndex = null;
     });
   }
@@ -725,6 +800,16 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
       }
     }
 
+    RoomStair? activeStair;
+    if (_selectedStairId != null) {
+      for (final s in _room.stairs) {
+        if (s.id == _selectedStairId) {
+          activeStair = s;
+          break;
+        }
+      }
+    }
+
     return Dialog.fullscreen(
       child: Scaffold(
         appBar: AppBar(
@@ -793,9 +878,13 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                           _dragPointerLocal = local;
                           _snapPreview = snap;
                         });
+                      } else if (_draggingStair) {
+                        setState(() {
+                          _dragPointerLocal = ev.localPosition;
+                        });
                       }
                     },
-                    onPointerUp: (_) {
+                    onPointerUp: (ev) {
                       if (_draggingKind != null) {
                         if (_snapPreview != null) {
                           final wIdx = _snapPreview!.wallIndex;
@@ -806,6 +895,20 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                           _draggingKind = null;
                           _dragPointerLocal = null;
                           _snapPreview = null;
+                        });
+                      } else if (_draggingStair) {
+                        final local = ev.localPosition;
+                        final overPalette = local.dx < 290 && local.dy < 58;
+                        if (!overPalette &&
+                            local.dx >= 0 &&
+                            local.dy >= 0 &&
+                            local.dx <= size.width &&
+                            local.dy <= size.height) {
+                          _placeStairAtWorld(_pxToWorld(local, tf));
+                        }
+                        setState(() {
+                          _draggingStair = false;
+                          _dragPointerLocal = null;
                         });
                       }
                     },
@@ -824,6 +927,26 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                                 setState(() {
                                   _movingOpening = hitOp;
                                   _selectedOpening = hitOp;
+                                  _selectedStairId = null;
+                                  _selectedWallIndex = null;
+                                });
+                                return;
+                              }
+                              final hitStair =
+                                  _hitTestStair(d.localPosition, tf);
+                              if (hitStair != null) {
+                                final st = _room.stairs
+                                    .firstWhere((s) => s.id == hitStair);
+                                setState(() {
+                                  _movingStair = (
+                                    stairId: hitStair,
+                                    startWorld:
+                                        _pxToWorld(d.localPosition, tf),
+                                    origXM: st.xM,
+                                    origYM: st.yM,
+                                  );
+                                  _selectedStairId = hitStair;
+                                  _selectedOpening = null;
                                   _selectedWallIndex = null;
                                 });
                                 return;
@@ -831,10 +954,27 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                             }
                           },
                           onPanUpdate: (d) {
-                            if (_draggingKind != null) return;
+                            if (_draggingKind != null || _draggingStair) return;
                             if (_movingOpening != null) {
                               _moveExistingOpening(
                                   d.localPosition, _movingOpening!, frames, tf);
+                              return;
+                            }
+                            if (_movingStair != null) {
+                              final mv = _movingStair!;
+                              final curW = _pxToWorld(d.localPosition, tf);
+                              final dx = curW.x - mv.startWorld.x;
+                              final dy = curW.y - mv.startWorld.y;
+                              final nextX =
+                                  ((mv.origXM + dx) * 100).round() / 100.0;
+                              final nextY =
+                                  ((mv.origYM + dy) * 100).round() / 100.0;
+                              final idx = _room.stairs
+                                  .indexWhere((s) => s.id == mv.stairId);
+                              if (idx >= 0) {
+                                _updateStair(_room.stairs[idx]
+                                    .copyWith(xM: nextX, yM: nextY));
+                              }
                               return;
                             }
                             if (_lastPanPos == null) return;
@@ -846,6 +986,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                           onPanEnd: (_) => setState(() {
                             _lastPanPos = null;
                             _movingOpening = null;
+                            _movingStair = null;
                           }),
                           child: CustomPaint(
                             painter: _ScaledPlanPainter(
@@ -854,8 +995,10 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                               tf: tf,
                               quotes: quotes,
                               selectedOpeningId: _selectedOpening?.openingId,
+                              selectedStairId: _selectedStairId,
                               selectedWallIndex: _selectedWallIndex,
                               draggingKind: _draggingKind,
+                              draggingStair: _draggingStair,
                               dragPointer: _dragPointerLocal,
                               snapPreview: _snapPreview,
                             ),
@@ -863,13 +1006,14 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                           ),
                         ),
 
-                        // Top-left draggable Door & Window palette
+                        // Top-left draggable Door, Window & Stair palette
                         if (!_isClosed)
                           Positioned(
                             left: 12,
                             top: 12,
                             child: Card(
                               elevation: 4,
+                              color: const Color(0xFFFCF9F5),
                               child: Padding(
                                 padding: const EdgeInsets.all(8),
                                 child: Row(
@@ -887,11 +1031,12 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                                             : Offset.zero;
                                         setState(() {
                                           _draggingKind = OpeningKind.porta;
+                                          _draggingStair = false;
                                           _dragPointerLocal = local;
                                         });
                                       },
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 6),
                                     _DraggableOpeningPaletteChip(
                                       kind: OpeningKind.finestra,
                                       label: 'Finestra',
@@ -904,6 +1049,25 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                                             : Offset.zero;
                                         setState(() {
                                           _draggingKind = OpeningKind.finestra;
+                                          _draggingStair = false;
+                                          _dragPointerLocal = local;
+                                        });
+                                      },
+                                    ),
+                                    const SizedBox(width: 6),
+                                    _DraggablePaletteChip(
+                                      label: 'Scala',
+                                      icon: Icons.stairs_outlined,
+                                      color: const Color(0xFF0F766E),
+                                      onDragStart: (globalPos) {
+                                        final box = context.findRenderObject()
+                                            as RenderBox?;
+                                        final local = box != null
+                                            ? box.globalToLocal(globalPos)
+                                            : Offset.zero;
+                                        setState(() {
+                                          _draggingStair = true;
+                                          _draggingKind = null;
                                           _dragPointerLocal = local;
                                         });
                                       },
@@ -928,7 +1092,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                             child: Text(
                               _isClosed
                                   ? 'Progetto chiuso (sola lettura) · Tocca "Riapri" per modificare'
-                                  : 'Trascina Porta/Finestra su un muro · Sposta quelle posizionate · Tocca muro/quote',
+                                  : 'Trascina Porta/Finestra su muro o Scala in pianta · Tocca per modificare',
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 11),
                             ),
@@ -1020,6 +1184,15 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                   setState(() => _selectedOpening = null);
                 },
               ),
+
+            // Selected stair bottom drawer
+            if (activeStair != null)
+              _StairInspectorBar(
+                stair: activeStair,
+                isClosed: _isClosed,
+                onUpdate: _updateStair,
+                onDelete: () => _deleteStair(activeStair!.id),
+              ),
           ],
         ),
       ),
@@ -1044,6 +1217,30 @@ class _DraggableOpeningPaletteChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDoor = kind == OpeningKind.porta;
     final color = isDoor ? const Color(0xFFD97706) : const Color(0xFF0284C7);
+    return _DraggablePaletteChip(
+      label: label,
+      icon: icon,
+      color: color,
+      onDragStart: onDragStart,
+    );
+  }
+}
+
+class _DraggablePaletteChip extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+  final ValueChanged<Offset> onDragStart;
+
+  const _DraggablePaletteChip({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onDragStart,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     return Listener(
       onPointerDown: (ev) => onDragStart(ev.position),
       child: Container(
@@ -1068,6 +1265,358 @@ class _DraggableOpeningPaletteChip extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _StairInspectorBar extends StatefulWidget {
+  final RoomStair stair;
+  final bool isClosed;
+  final ValueChanged<RoomStair> onUpdate;
+  final VoidCallback onDelete;
+
+  const _StairInspectorBar({
+    required this.stair,
+    this.isClosed = false,
+    required this.onUpdate,
+    required this.onDelete,
+  });
+
+  @override
+  State<_StairInspectorBar> createState() => _StairInspectorBarState();
+}
+
+class _StairInspectorBarState extends State<_StairInspectorBar> {
+  late TextEditingController _labelCtrl;
+  late TextEditingController _treadCtrl;
+  late TextEditingController _countCtrl;
+  late TextEditingController _widthCtrl;
+
+  void _syncCtrl(TextEditingController ctrl, String next,
+      {bool numeric = false}) {
+    if (ctrl.text == next) return;
+    if (numeric) {
+      final a = double.tryParse(ctrl.text.replaceAll(',', '.'));
+      final b = double.tryParse(next.replaceAll(',', '.'));
+      if (a != null && b != null && (a - b).abs() < 1e-4) return;
+    }
+    ctrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _labelCtrl = TextEditingController(text: widget.stair.label);
+    _treadCtrl = TextEditingController(text: widget.stair.treadDepthM);
+    _countCtrl = TextEditingController(text: widget.stair.treadCount.toString());
+    _widthCtrl = TextEditingController(text: widget.stair.widthM);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StairInspectorBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.stair.id != widget.stair.id) {
+      _labelCtrl.text = widget.stair.label;
+      _treadCtrl.text = widget.stair.treadDepthM;
+      _countCtrl.text = widget.stair.treadCount.toString();
+      _widthCtrl.text = widget.stair.widthM;
+    } else {
+      if (oldWidget.stair.label != widget.stair.label) {
+        _syncCtrl(_labelCtrl, widget.stair.label);
+      }
+      if (oldWidget.stair.treadDepthM != widget.stair.treadDepthM) {
+        _syncCtrl(_treadCtrl, widget.stair.treadDepthM, numeric: true);
+      }
+      if (oldWidget.stair.treadCount != widget.stair.treadCount) {
+        _syncCtrl(_countCtrl, widget.stair.treadCount.toString());
+      }
+      if (oldWidget.stair.widthM != widget.stair.widthM) {
+        _syncCtrl(_widthCtrl, widget.stair.widthM, numeric: true);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _labelCtrl.dispose();
+    _treadCtrl.dispose();
+    _countCtrl.dispose();
+    _widthCtrl.dispose();
+    super.dispose();
+  }
+
+  void _rotateBy(double delta) {
+    double next = (widget.stair.rotationDeg + delta) % 360.0;
+    if (next < 0) next += 360.0;
+    widget.onUpdate(widget.stair.copyWith(rotationDeg: next));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.stair;
+    final geom = computeRoomStairGeometry(s);
+    final isL = s.shape == StairShape.lShape;
+    final n1 = geom.firstFlightTreads;
+    final n2 = geom.secondFlightTreads;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Theme.of(context).colorScheme.surface
+            : const Color(0xFFFCF9F5),
+        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.stairs_outlined,
+                  size: 18, color: Color(0xFF0F766E)),
+              const SizedBox(width: 6),
+              Text(
+                'Scala ${s.label} · ${geom.bboxWidthM.toStringAsFixed(2)}×${geom.bboxHeightM.toStringAsFixed(2)} m',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+              ),
+              const Spacer(),
+              if (!widget.isClosed)
+                IconButton(
+                  onPressed: widget.onDelete,
+                  icon:
+                      const Icon(Icons.delete_outline, color: Color(0xFFE30613)),
+                  tooltip: 'Elimina scala',
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (!widget.isClosed)
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text('Diritta', style: TextStyle(fontSize: 11.5)),
+                  selected: !isL,
+                  onSelected: (_) =>
+                      widget.onUpdate(s.copyWith(shape: StairShape.straight)),
+                ),
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: const Text('Ad L', style: TextStyle(fontSize: 11.5)),
+                  selected: isL,
+                  onSelected: (_) {
+                    final nextCount = math.max(2, s.treadCount);
+                    final nextFirst =
+                        s.firstFlightTreads.clamp(1, nextCount - 1);
+                    widget.onUpdate(s.copyWith(
+                      shape: StairShape.lShape,
+                      treadCount: nextCount,
+                      firstFlightTreads: nextFirst,
+                    ));
+                  },
+                ),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.flip, size: 14),
+                  label: Text(
+                    isL ? 'Rovesciata' : 'Inverti salita',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  selected: s.mirrored,
+                  onSelected: (v) => widget.onUpdate(s.copyWith(mirrored: v)),
+                ),
+              ],
+            ),
+          if (!widget.isClosed) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text(
+                  'Ruota:',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () => _rotateBy(-90),
+                  child: const Text('-90°', style: TextStyle(fontSize: 11)),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () => _rotateBy(-15),
+                  child: const Text('-15°', style: TextStyle(fontSize: 11)),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F766E).withAlpha(24),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${s.rotationDeg.round()}°',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0F766E),
+                    ),
+                  ),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () => _rotateBy(15),
+                  child: const Text('+15°', style: TextStyle(fontSize: 11)),
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () => _rotateBy(90),
+                  child: const Text('+90°', style: TextStyle(fontSize: 11)),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _labelCtrl,
+                  readOnly: widget.isClosed,
+                  decoration: const InputDecoration(
+                    labelText: 'Sigla',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) => widget.onUpdate(s.copyWith(label: v)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _treadCtrl,
+                  readOnly: widget.isClosed,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Pedata (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final clean = sanitizeDistoMeasureInput(v);
+                    widget.onUpdate(s.copyWith(treadDepthM: clean));
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _countCtrl,
+                  readOnly: widget.isClosed,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'N° pedate',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final parsed = int.tryParse(v.trim());
+                    if (parsed == null || parsed < 1) return;
+                    final clamped = parsed.clamp(1, 100);
+                    final nextFirst = clamped <= 1
+                        ? 1
+                        : s.firstFlightTreads.clamp(1, clamped - 1);
+                    widget.onUpdate(s.copyWith(
+                      treadCount: clamped,
+                      firstFlightTreads: nextFirst,
+                    ));
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _widthCtrl,
+                  readOnly: widget.isClosed,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Larghezza (m)',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final clean = sanitizeDistoMeasureInput(v);
+                    widget.onUpdate(s.copyWith(widthM: clean));
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (isL && !widget.isClosed) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Text(
+                  'Curva ad L: Rampa 1 ($n1) · Rampa 2 ($n2)',
+                  style: const TextStyle(
+                      fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+                const Spacer(),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Sposta una pedata da Rampa 1 a Rampa 2',
+                  icon: const Icon(Icons.remove_circle_outline, size: 19),
+                  onPressed: n1 > 1
+                      ? () =>
+                          widget.onUpdate(s.copyWith(firstFlightTreads: n1 - 1))
+                      : null,
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Sposta una pedata da Rampa 2 a Rampa 1',
+                  icon: const Icon(Icons.add_circle_outline, size: 19),
+                  onPressed: n2 > 1
+                      ? () =>
+                          widget.onUpdate(s.copyWith(firstFlightTreads: n1 + 1))
+                      : null,
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1428,8 +1977,10 @@ class _ScaledPlanPainter extends CustomPainter {
   final ({double scale, double offsetX, double offsetY}) tf;
   final List<_CadQuoteHitBox> quotes;
   final String? selectedOpeningId;
+  final String? selectedStairId;
   final int? selectedWallIndex;
   final OpeningKind? draggingKind;
+  final bool draggingStair;
   final Offset? dragPointer;
   final ({int wallIndex, double offsetM, double widthM})? snapPreview;
 
@@ -1439,8 +1990,10 @@ class _ScaledPlanPainter extends CustomPainter {
     required this.tf,
     required this.quotes,
     required this.selectedOpeningId,
+    required this.selectedStairId,
     required this.selectedWallIndex,
     required this.draggingKind,
+    required this.draggingStair,
     required this.dragPointer,
     required this.snapPreview,
   });
@@ -1487,7 +2040,7 @@ class _ScaledPlanPainter extends CustomPainter {
       floorPath.lineTo(pt.dx, pt.dy);
     }
     floorPath.close();
-    canvas.drawPath(floorPath, Paint()..color = const Color(0xFFF8FAFC));
+    canvas.drawPath(floorPath, Paint()..color = const Color(0xFFFAF5EE));
 
     // Double-line mitered walls
     for (int i = 0; i < frames.length; i++) {
@@ -1503,8 +2056,8 @@ class _ScaledPlanPainter extends CustomPainter {
         quad,
         Paint()
           ..color = isSelWall
-              ? const Color(0xFFFEE2E2)
-              : const Color(0xFFE2E8F0),
+              ? const Color(0xFFE9D8C3)
+              : const Color(0xFFE2E0DB),
       );
       canvas.drawLine(
         _toPx(f.innerA),
@@ -1591,6 +2144,11 @@ class _ScaledPlanPainter extends CustomPainter {
       );
     }
 
+    // Placed stairs inside the room
+    for (final st in room.stairs) {
+      _drawStair(canvas, st, isSelected: st.id == selectedStairId);
+    }
+
     // Snap magnetic preview
     if (draggingKind != null) {
       if (snapPreview != null) {
@@ -1612,6 +2170,117 @@ class _ScaledPlanPainter extends CustomPainter {
           Paint()..color = const Color(0xFFE30613).withAlpha(110),
         );
       }
+    } else if (draggingStair && dragPointer != null) {
+      final wPt = Point2D(
+        (dragPointer!.dx - tf.offsetX) / tf.scale,
+        (dragPointer!.dy - tf.offsetY) / tf.scale,
+      );
+      _drawStair(
+        canvas,
+        RoomStair(
+          id: 'preview_stair',
+          label: 'S${room.stairs.length + 1}',
+          xM: wPt.x,
+          yM: wPt.y,
+        ),
+        isSelected: true,
+        isGhost: true,
+      );
+    }
+  }
+
+  void _drawStair(
+    Canvas canvas,
+    RoomStair stair, {
+    required bool isSelected,
+    bool isGhost = false,
+  }) {
+    final geom = computeRoomStairGeometry(stair);
+    if (geom.outerPolygon.length < 3) return;
+    final path = Path()
+      ..moveTo(_toPx(geom.outerPolygon.first).dx, _toPx(geom.outerPolygon.first).dy);
+    for (final p in geom.outerPolygon.skip(1)) {
+      final px = _toPx(p);
+      path.lineTo(px.dx, px.dy);
+    }
+    path.close();
+
+    final baseColor =
+        isSelected ? const Color(0xFF0F766E) : const Color(0xFF334155);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = isGhost
+            ? const Color(0xFF0F766E).withAlpha(55)
+            : (isSelected
+                ? const Color(0xFFCCFBF1).withAlpha(200)
+                : const Color(0xFFF1ECE4)),
+    );
+
+    if (geom.landingPolygon != null && geom.landingPolygon!.length >= 3) {
+      final lp = Path()
+        ..moveTo(_toPx(geom.landingPolygon!.first).dx,
+            _toPx(geom.landingPolygon!.first).dy);
+      for (final p in geom.landingPolygon!.skip(1)) {
+        final px = _toPx(p);
+        lp.lineTo(px.dx, px.dy);
+      }
+      lp.close();
+      canvas.drawPath(
+        lp,
+        Paint()
+          ..color = isGhost
+              ? const Color(0xFF0F766E).withAlpha(40)
+              : const Color(0xFFE7DDD0),
+      );
+    }
+
+    final treadPaint = Paint()
+      ..color = baseColor.withAlpha(isGhost ? 140 : 190)
+      ..strokeWidth = 1.1;
+    for (final seg in geom.treadLines) {
+      canvas.drawLine(_toPx(seg.$1), _toPx(seg.$2), treadPaint);
+    }
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = baseColor.withAlpha(isGhost ? 190 : 255)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isSelected ? 2.4 : 1.7,
+    );
+
+    // Walk line + start dot + arrowhead
+    final walkPaint = Paint()
+      ..color = isSelected
+          ? const Color(0xFFE30613).withAlpha(isGhost ? 170 : 235)
+          : const Color(0xFF0F766E).withAlpha(isGhost ? 160 : 220)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = isSelected ? 2.0 : 1.5;
+    if (geom.walkLine.length >= 2) {
+      final wp = Path()
+        ..moveTo(_toPx(geom.walkLine.first).dx, _toPx(geom.walkLine.first).dy);
+      for (final p in geom.walkLine.skip(1)) {
+        final px = _toPx(p);
+        wp.lineTo(px.dx, px.dy);
+      }
+      canvas.drawPath(wp, walkPaint);
+      canvas.drawCircle(
+        _toPx(geom.firstStepCenter),
+        3.5,
+        Paint()..color = walkPaint.color,
+      );
+      canvas.drawLine(_toPx(geom.arrowTip), _toPx(geom.arrowLeft), walkPaint);
+      canvas.drawLine(_toPx(geom.arrowTip), _toPx(geom.arrowRight), walkPaint);
+    }
+
+    if (!isGhost) {
+      _paintTag(
+        canvas,
+        _toPx(geom.labelCenter),
+        '${stair.label} · ${stair.treadCount}p',
+        isSelected ? const Color(0xFF0F766E) : const Color(0xFF475569),
+      );
     }
   }
 

@@ -22,6 +22,7 @@ class _FloorRoomGeom {
   final List<Point2D> outerCorners;
   final List<OutwardWallFrame> frames;
   final List<_DoorAnchor> doorAnchors;
+  final List<({RoomStair stair, RoomStairGeometry geom})> stairGeoms;
   final Point2D center;
 
   const _FloorRoomGeom({
@@ -31,6 +32,7 @@ class _FloorRoomGeom {
     required this.outerCorners,
     required this.frames,
     required this.doorAnchors,
+    this.stairGeoms = const [],
     required this.center,
   });
 }
@@ -75,6 +77,7 @@ class FloorPlanAssemblyPane extends StatefulWidget {
 
 class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
   String? _selectedRoomId;
+  int _selectedWallIdx = 0;
   bool _showUnderlay = false;
   bool _moveWholeFloor = false;
   bool _snapEnabled = true;
@@ -205,6 +208,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       }
     }
 
+    final stairGeoms = room.stairs
+        .map((s) => (
+              stair: s,
+              geom: computeRoomStairGeometry(s).mapPoints(
+                (p) => _rotatePoint(p, pivot, trans, cosA, sinA),
+              ),
+            ))
+        .toList();
+
     return _FloorRoomGeom(
       room: room,
       solved: solved,
@@ -212,8 +224,175 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       outerCorners: frames.map((f) => f.outerA).toList(),
       frames: frames,
       doorAnchors: doorAnchors,
+      stairGeoms: stairGeoms,
       center: trans,
     );
+  }
+
+  void _updateWallThickness(
+    InternalRoom room,
+    int wallIdx, {
+    double? startM,
+    double? endM,
+  }) {
+    if (widget.isClosed || wallIdx < 0 || wallIdx >= room.walls.length) return;
+    final wall = room.walls[wallIdx];
+    final curStart = parseNumericMeasureM(wall.thicknessM) ?? 0.30;
+    final curEnd =
+        parseNumericMeasureM(wall.effectiveEndThicknessM) ?? curStart;
+    final nextStart = ((startM ?? curStart).clamp(0.01, 2.50) * 100).round() / 100.0;
+    final nextEnd = ((endM ?? curEnd).clamp(0.01, 2.50) * 100).round() / 100.0;
+    final isSame = (nextStart - nextEnd).abs() < 1e-4;
+    final nextWall = wall.copyWith(
+      thicknessM: nextStart.toStringAsFixed(2),
+      endThicknessM: isSame ? null : nextEnd.toStringAsFixed(2),
+      clearEndThicknessM: isSame,
+    );
+    final walls = [...room.walls];
+    walls[wallIdx] = nextWall;
+    final updatedRoom = room.copyWith(
+      walls: walls,
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+    );
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        rooms: widget.internalData.rooms
+            .map((r) => r.id == room.id ? updatedRoom : r)
+            .toList(),
+      ),
+    );
+  }
+
+  ({double thicknessM, Point2D hitPt, String label})?
+      _findSnapThicknessForWallEnd(
+    _FloorRoomGeom targetGeom,
+    int wallIdx,
+    bool isStart,
+    List<_FloorRoomGeom> placedGeoms,
+    List<_FloorRoomGeom> underlayGeoms,
+  ) {
+    if (wallIdx < 0 || wallIdx >= targetGeom.frames.length) return null;
+    final f = targetGeom.frames[wallIdx];
+    final origin = isStart ? f.innerA : f.innerB;
+    final dirX = f.outX;
+    final dirY = f.outY;
+    final candidates = [
+      ...placedGeoms.where((g) => g.room.id != targetGeom.room.id),
+      ...underlayGeoms.where((g) => g.room.id != targetGeom.room.id),
+    ];
+    if (candidates.isEmpty) return null;
+
+    const maxDistM = 2.50;
+    const minDistM = 0.01;
+    double bestT = double.infinity;
+    Point2D? bestPt;
+    String? bestLabel;
+
+    void considerRaySegment(Point2D a, Point2D b, String label) {
+      final sx = b.x - a.x;
+      final sy = b.y - a.y;
+      final denom = dirX * sy - dirY * sx;
+      if (denom.abs() < 1e-6) return;
+      final qx = a.x - origin.x;
+      final qy = a.y - origin.y;
+      final t = (qx * sy - qy * sx) / denom;
+      final u = (qx * dirY - qy * dirX) / denom;
+      if (t >= minDistM && t <= maxDistM && u >= -0.02 && u <= 1.02) {
+        if (t < bestT) {
+          bestT = t;
+          bestPt = Point2D(origin.x + dirX * t, origin.y + dirY * t);
+          bestLabel = label;
+        }
+      }
+    }
+
+    void considerCorner(Point2D pt, String label) {
+      final vx = pt.x - origin.x;
+      final vy = pt.y - origin.y;
+      final t = vx * dirX + vy * dirY;
+      if (t < minDistM || t > maxDistM) return;
+      final perp = (vx * -dirY + vy * dirX).abs();
+      if (perp <= 0.35 && t < bestT) {
+        bestT = t;
+        bestPt = Point2D(origin.x + dirX * t, origin.y + dirY * t);
+        bestLabel = label;
+      }
+    }
+
+    for (final g in candidates) {
+      for (final of in g.frames) {
+        considerRaySegment(of.outerA, of.outerB, 'Snap filo esterno ${g.room.name}');
+        considerRaySegment(of.innerA, of.innerB, 'Snap filo interno ${g.room.name}');
+        considerCorner(of.outerA, 'Snap spigolo ${g.room.name}');
+        considerCorner(of.outerB, 'Snap spigolo ${g.room.name}');
+        considerCorner(of.innerA, 'Snap angolo ${g.room.name}');
+        considerCorner(of.innerB, 'Snap angolo ${g.room.name}');
+      }
+    }
+
+    if (bestPt == null || !bestT.isFinite) return null;
+    final snappedT = ((bestT.clamp(minDistM, maxDistM)) * 100).round() / 100.0;
+    return (
+      thicknessM: snappedT,
+      hitPt: bestPt!,
+      label: '${bestLabel ?? "Snap"} (${snappedT.toStringAsFixed(2)} m)',
+    );
+  }
+
+  void _snapWallThicknessToNearby(
+    InternalRoom room,
+    int wallIdx, {
+    required bool snapStart,
+    required bool snapEnd,
+    required List<_FloorRoomGeom> placedGeoms,
+    required List<_FloorRoomGeom> underlayGeoms,
+  }) {
+    final targetGeom = placedGeoms.cast<_FloorRoomGeom?>().firstWhere(
+          (g) => g?.room.id == room.id,
+          orElse: () => null,
+        );
+    if (targetGeom == null) return;
+
+    final startHit = snapStart
+        ? _findSnapThicknessForWallEnd(
+            targetGeom, wallIdx, true, placedGeoms, underlayGeoms)
+        : null;
+    final endHit = snapEnd
+        ? _findSnapThicknessForWallEnd(
+            targetGeom, wallIdx, false, placedGeoms, underlayGeoms)
+        : null;
+
+    if (startHit == null && endHit == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nessun muro vicino trovato lungo la direzione esterna.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    _updateWallThickness(
+      room,
+      wallIdx,
+      startM: startHit?.thicknessM,
+      endM: endHit?.thicknessM,
+    );
+    final chosenHit = startHit ?? endHit!;
+    final f = targetGeom.frames[wallIdx];
+    final anchor = startHit != null ? f.innerA : f.innerB;
+    setState(() {
+      _snapIndicator = (pt: chosenHit.hitPt, label: chosenHit.label);
+      _collinearGuide = (a: anchor, b: chosenHit.hitPt);
+    });
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() {
+          _snapIndicator = null;
+          _collinearGuide = null;
+        });
+      }
+    });
   }
 
   ({double width, double height}) _estimateRoomSize(InternalRoom room) {
@@ -1750,9 +1929,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             margin: const EdgeInsets.only(bottom: 6),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
-              color: const Color(0xFFE30613).withAlpha(20),
+              color: widget.isDarkTheme
+                  ? const Color(0xFF3E3125)
+                  : const Color(0xFFEFE4D4),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE30613).withAlpha(90)),
+              border: Border.all(
+                color: widget.isDarkTheme
+                    ? const Color(0xFFC4A582)
+                    : const Color(0xFFC4A582),
+              ),
             ),
             child: Row(
               children: [
@@ -1824,6 +2009,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                           quoteStart: _quoteStartWorld,
                           quotePreview: _quotePreviewWorld,
                           selectedRoomId: _selectedRoomId,
+                          selectedWallIdx: _selectedWallIdx,
                           tf: tf,
                           gridStepM: _gridStepM,
                           showWallLengths: _showWallLengths,
@@ -2150,6 +2336,209 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         ),
                       ],
                     ),
+                    if (selectedRoom.walls.isNotEmpty) ...[
+                      const Divider(height: 14),
+                      Builder(
+                        builder: (_) {
+                          final safeWIdx = _selectedWallIdx.clamp(
+                              0, selectedRoom.walls.length - 1);
+                          final w = selectedRoom.walls[safeWIdx];
+                          final startLbl = vertexPointLabel(safeWIdx);
+                          final endLbl = vertexPointLabel(
+                              (safeWIdx + 1) % selectedRoom.walls.length);
+                          final tStart =
+                              parseNumericMeasureM(w.thicknessM) ?? 0.30;
+                          final tEnd =
+                              parseNumericMeasureM(w.effectiveEndThicknessM) ??
+                                  tStart;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.layers_outlined,
+                                      size: 15, color: Color(0xFF7C5C3E)),
+                                  const SizedBox(width: 5),
+                                  const Expanded(
+                                    child: Text(
+                                      'Spessore muro sghembo (cm) & Snap vicino',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
+                                children: [
+                                  for (int wi = 0;
+                                      wi < selectedRoom.walls.length;
+                                      wi++)
+                                    ChoiceChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        selectedRoom.walls[wi].code,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      selected: wi == safeWIdx,
+                                      onSelected: (_) => setState(
+                                          () => _selectedWallIdx = wi),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _WallThicknessCmStepper(
+                                      label: 'Inizio $startLbl',
+                                      valueM: tStart,
+                                      enabled: !widget.isClosed,
+                                      onMinus: () => _updateWallThickness(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        startM: tStart - 0.01,
+                                      ),
+                                      onPlus: () => _updateWallThickness(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        startM: tStart + 0.01,
+                                      ),
+                                      onSnap: () =>
+                                          _snapWallThicknessToNearby(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        snapStart: true,
+                                        snapEnd: false,
+                                        placedGeoms: placedGeoms,
+                                        underlayGeoms: underlayGeoms,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _WallThicknessCmStepper(
+                                      label: 'Fine $endLbl',
+                                      valueM: tEnd,
+                                      enabled: !widget.isClosed,
+                                      onMinus: () => _updateWallThickness(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        endM: tEnd - 0.01,
+                                      ),
+                                      onPlus: () => _updateWallThickness(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        endM: tEnd + 0.01,
+                                      ),
+                                      onSnap: () =>
+                                          _snapWallThicknessToNearby(
+                                        selectedRoom,
+                                        safeWIdx,
+                                        snapStart: false,
+                                        snapEnd: true,
+                                        placedGeoms: placedGeoms,
+                                        underlayGeoms: underlayGeoms,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                children: [
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: widget.isClosed
+                                        ? null
+                                        : () => _snapWallThicknessToNearby(
+                                              selectedRoom,
+                                              safeWIdx,
+                                              snapStart: true,
+                                              snapEnd: true,
+                                              placedGeoms: placedGeoms,
+                                              underlayGeoms: underlayGeoms,
+                                            ),
+                                    icon: const Icon(Icons.my_location,
+                                        size: 14),
+                                    label: Text(
+                                      'Snap $startLbl+$endLbl al muro vicino',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: widget.isClosed
+                                        ? null
+                                        : () => _updateWallThickness(
+                                              selectedRoom,
+                                              safeWIdx,
+                                              startM: tStart - 0.01,
+                                              endM: tEnd - 0.01,
+                                            ),
+                                    child: const Text('Tutti -1cm',
+                                        style: TextStyle(fontSize: 11)),
+                                  ),
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: widget.isClosed
+                                        ? null
+                                        : () => _updateWallThickness(
+                                              selectedRoom,
+                                              safeWIdx,
+                                              startM: tStart + 0.01,
+                                              endM: tEnd + 0.01,
+                                            ),
+                                    child: const Text('Tutti +1cm',
+                                        style: TextStyle(fontSize: 11)),
+                                  ),
+                                  if ((tStart - tEnd).abs() > 1e-4)
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        minimumSize: Size.zero,
+                                      ),
+                                      onPressed: widget.isClosed
+                                          ? null
+                                          : () => _updateWallThickness(
+                                                selectedRoom,
+                                                safeWIdx,
+                                                startM: tStart,
+                                                endM: tStart,
+                                              ),
+                                      child: const Text('Rendi costante',
+                                          style: TextStyle(fontSize: 11)),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -2243,6 +2632,7 @@ class _FloorPlanPainter extends CustomPainter {
   final Point2D? quoteStart;
   final Point2D? quotePreview;
   final String? selectedRoomId;
+  final int selectedWallIdx;
   final ({double scale, double offsetX, double offsetY}) tf;
   final double gridStepM;
   final bool showWallLengths;
@@ -2256,6 +2646,7 @@ class _FloorPlanPainter extends CustomPainter {
     required this.quoteStart,
     required this.quotePreview,
     required this.selectedRoomId,
+    this.selectedWallIdx = 0,
     required this.tf,
     required this.gridStepM,
     required this.showWallLengths,
@@ -2474,8 +2865,8 @@ class _FloorPlanPainter extends CustomPainter {
     final fillCol = isUnderlay
         ? Colors.grey.withAlpha(45)
         : (isSelected
-            ? const Color(0xFFE30613).withAlpha(26)
-            : const Color(0xFFFFFFFF).withAlpha(232));
+            ? const Color(0xFFEBDCCB).withAlpha(190)
+            : const Color(0xFFFCF8F2).withAlpha(235));
     final innerPath = Path()
       ..moveTo(_toPx(g.innerVerts.first).dx, _toPx(g.innerVerts.first).dy);
     for (final p in g.innerVerts.skip(1)) {
@@ -2486,6 +2877,7 @@ class _FloorPlanPainter extends CustomPainter {
 
     for (int wIdx = 0; wIdx < g.frames.length; wIdx++) {
       final f = g.frames[wIdx];
+      final isSelWall = !isUnderlay && isSelected && wIdx == selectedWallIdx;
       final quad = Path()
         ..moveTo(_toPx(f.innerA).dx, _toPx(f.innerA).dy)
         ..lineTo(_toPx(f.innerB).dx, _toPx(f.innerB).dy)
@@ -2497,17 +2889,21 @@ class _FloorPlanPainter extends CustomPainter {
         Paint()
           ..color = isUnderlay
               ? Colors.grey.withAlpha(70)
-              : (isSelected
-                  ? const Color(0xFFFCA5A5)
-                  : const Color(0xFFCBD5E1)),
+              : (isSelWall
+                  ? const Color(0xFFC9A67D)
+                  : (isSelected
+                      ? const Color(0xFFE2CEB6)
+                      : const Color(0xFFCBD5E1))),
       );
       final linePaint = Paint()
         ..color = isUnderlay
             ? Colors.grey.withAlpha(140)
-            : (isSelected
-                ? const Color(0xFFE30613)
-                : const Color(0xFF1E293B))
-        ..strokeWidth = isSelected ? 2.0 : 1.4;
+            : (isSelWall
+                ? const Color(0xFF8B5E34)
+                : (isSelected
+                    ? const Color(0xFF9C7850)
+                    : const Color(0xFF1E293B)))
+        ..strokeWidth = isSelWall ? 2.4 : (isSelected ? 1.8 : 1.4);
       canvas.drawLine(_toPx(f.innerA), _toPx(f.innerB), linePaint);
       canvas.drawLine(_toPx(f.outerA), _toPx(f.outerB), linePaint);
 
@@ -2695,6 +3091,59 @@ class _FloorPlanPainter extends CustomPainter {
       }
     }
 
+    // Draw room stairs in assembled floor plan
+    for (final sg in g.stairGeoms) {
+      final geom = sg.geom;
+      if (geom.outerPolygon.length < 3) continue;
+      final stPath = Path()
+        ..moveTo(_toPx(geom.outerPolygon.first).dx,
+            _toPx(geom.outerPolygon.first).dy);
+      for (final p in geom.outerPolygon.skip(1)) {
+        final px = _toPx(p);
+        stPath.lineTo(px.dx, px.dy);
+      }
+      stPath.close();
+      canvas.drawPath(
+        stPath,
+        Paint()
+          ..color = isUnderlay
+              ? Colors.grey.withAlpha(35)
+              : const Color(0xFFEFE6D8).withAlpha(230),
+      );
+      final stLine = Paint()
+        ..color = isUnderlay
+            ? Colors.grey.withAlpha(140)
+            : const Color(0xFF0F766E)
+        ..strokeWidth = 1.0;
+      for (final seg in geom.treadLines) {
+        canvas.drawLine(_toPx(seg.$1), _toPx(seg.$2), stLine);
+      }
+      canvas.drawPath(
+        stPath,
+        Paint()
+          ..color = stLine.color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isUnderlay ? 1.0 : 1.4,
+      );
+      if (geom.walkLine.length >= 2 && !isUnderlay) {
+        final wp = Path()
+          ..moveTo(_toPx(geom.walkLine.first).dx, _toPx(geom.walkLine.first).dy);
+        for (final p in geom.walkLine.skip(1)) {
+          final px = _toPx(p);
+          wp.lineTo(px.dx, px.dy);
+        }
+        canvas.drawPath(
+          wp,
+          Paint()
+            ..color = const Color(0xFF0F766E)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2,
+        );
+        canvas.drawLine(_toPx(geom.arrowTip), _toPx(geom.arrowLeft), stLine);
+        canvas.drawLine(_toPx(geom.arrowTip), _toPx(geom.arrowRight), stLine);
+      }
+    }
+
     if (!isUnderlay) {
       final cPx = _toPx(g.center);
       final tp = TextPainter(
@@ -2702,7 +3151,7 @@ class _FloorPlanPainter extends CustomPainter {
           text: '${g.room.name}\n${g.solved.areaSqm.toStringAsFixed(1)} mq',
           style: TextStyle(
             color: isSelected
-                ? const Color(0xFFE30613)
+                ? const Color(0xFF5B3F24)
                 : const Color(0xFF0F172A),
             fontSize: 10.5,
             fontWeight: FontWeight.w700,
@@ -2717,6 +3166,111 @@ class _FloorPlanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FloorPlanPainter oldDelegate) => true;
+}
+
+class _WallThicknessCmStepper extends StatelessWidget {
+  final String label;
+  final double valueM;
+  final bool enabled;
+  final VoidCallback onMinus;
+  final VoidCallback onPlus;
+  final VoidCallback onSnap;
+
+  const _WallThicknessCmStepper({
+    required this.label,
+    required this.valueM,
+    this.enabled = true,
+    required this.onMinus,
+    required this.onPlus,
+    required this.onSnap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = (valueM * 100).round();
+    final disabledColor = Theme.of(context).disabledColor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF28211A)
+            : const Color(0xFFF3E9DC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF4A3D30)
+              : const Color(0xFFD9C3A8),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 10.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+              Text(
+                '$cm cm',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF6B4C2F),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: enabled ? onMinus : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    Icons.remove_circle_outline,
+                    size: 18,
+                    color: enabled ? null : disabledColor,
+                  ),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: Size.zero,
+                ),
+                onPressed: enabled ? onSnap : null,
+                child: const Text(
+                  'Snap',
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: enabled ? onPlus : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    Icons.add_circle_outline,
+                    size: 18,
+                    color: enabled ? null : disabledColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _CanvasIconBtn extends StatelessWidget {

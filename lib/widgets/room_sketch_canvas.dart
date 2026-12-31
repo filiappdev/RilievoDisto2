@@ -1174,7 +1174,10 @@ class _RoomSketchPainter extends CustomPainter {
     polyPath.close();
     canvas.drawPath(
       polyPath,
-      Paint()..color = const Color(0xFFE30613).withAlpha(18),
+      Paint()
+        ..color = isDarkTheme
+            ? const Color(0xFF8B6F52).withAlpha(42)
+            : const Color(0xFFEBDCCB).withAlpha(135),
     );
 
     final cx = pts.fold<double>(0, (s, p) => s + p.dx) / pts.length;
@@ -1230,7 +1233,7 @@ class _RoomSketchPainter extends CustomPainter {
           quad,
           Paint()
             ..color = isActive
-                ? const Color(0xFFFCA5A5).withAlpha(185)
+                ? const Color(0xFFE2CBB0).withAlpha(210)
                 : (hasLen
                     ? const Color(0xFFBBF7D0).withAlpha(185)
                     : const Color(0xFFCBD5E1).withAlpha(165)),
@@ -1318,6 +1321,74 @@ class _RoomSketchPainter extends CustomPainter {
               ? const Color(0xFFE30613)
               : (hasLen ? const Color(0xFF15803D) : const Color(0xFF1E293B)),
         );
+      }
+    }
+
+    // Draw room stairs inside scaled plan preview
+    if (scaledData != null && room.stairs.isNotEmpty) {
+      for (final st in room.stairs) {
+        final geom = computeRoomStairGeometry(st);
+        if (geom.outerPolygon.length < 3) continue;
+        final stPath = Path()
+          ..moveTo(scaledData.worldToPx(geom.outerPolygon.first).dx,
+              scaledData.worldToPx(geom.outerPolygon.first).dy);
+        for (final p in geom.outerPolygon.skip(1)) {
+          final px = scaledData.worldToPx(p);
+          stPath.lineTo(px.dx, px.dy);
+        }
+        stPath.close();
+        canvas.drawPath(
+          stPath,
+          Paint()
+            ..color = isDarkTheme
+                ? const Color(0xFF0F766E).withAlpha(65)
+                : const Color(0xFFEFE6D8).withAlpha(230),
+        );
+        final lineP = Paint()
+          ..color = isDarkTheme
+              ? const Color(0xFF5EEAD4).withAlpha(210)
+              : const Color(0xFF0F766E).withAlpha(210)
+          ..strokeWidth = 1.1 / zoomCompensation;
+        for (final seg in geom.treadLines) {
+          canvas.drawLine(
+            scaledData.worldToPx(seg.$1),
+            scaledData.worldToPx(seg.$2),
+            lineP,
+          );
+        }
+        canvas.drawPath(
+          stPath,
+          Paint()
+            ..color = lineP.color
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5 / zoomCompensation,
+        );
+        if (geom.walkLine.length >= 2) {
+          final wp = Path()
+            ..moveTo(scaledData.worldToPx(geom.walkLine.first).dx,
+                scaledData.worldToPx(geom.walkLine.first).dy);
+          for (final p in geom.walkLine.skip(1)) {
+            final px = scaledData.worldToPx(p);
+            wp.lineTo(px.dx, px.dy);
+          }
+          canvas.drawPath(
+            wp,
+            Paint()
+              ..color = lineP.color
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.2 / zoomCompensation,
+          );
+          canvas.drawLine(
+            scaledData.worldToPx(geom.arrowTip),
+            scaledData.worldToPx(geom.arrowLeft),
+            lineP,
+          );
+          canvas.drawLine(
+            scaledData.worldToPx(geom.arrowTip),
+            scaledData.worldToPx(geom.arrowRight),
+            lineP,
+          );
+        }
       }
     }
   }

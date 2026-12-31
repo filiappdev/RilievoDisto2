@@ -45,6 +45,13 @@ enum OpeningHingeSide { left, right }
 
 enum OpeningSwingSide { inward, outward }
 
+enum StairShape {
+  straight,
+  lShape;
+
+  String get label => this == StairShape.lShape ? 'Ad L' : 'Diritta';
+}
+
 enum ExportFormat { xlsx, csv, json, python, zip, dxf }
 
 class CrosshairParams {
@@ -873,6 +880,98 @@ class RoomPlanPlacement {
   }
 }
 
+class RoomStair {
+  final String id;
+  final String label;
+  final StairShape shape;
+  final double xM;
+  final double yM;
+  final double rotationDeg;
+  final bool mirrored;
+  final String treadDepthM;
+  final int treadCount;
+  final int firstFlightTreads;
+  final String widthM;
+
+  const RoomStair({
+    required this.id,
+    this.label = 'S1',
+    this.shape = StairShape.straight,
+    required this.xM,
+    required this.yM,
+    this.rotationDeg = 0.0,
+    this.mirrored = false,
+    this.treadDepthM = '0.28',
+    this.treadCount = 12,
+    this.firstFlightTreads = 6,
+    this.widthM = '0.90',
+  });
+
+  RoomStair copyWith({
+    String? id,
+    String? label,
+    StairShape? shape,
+    double? xM,
+    double? yM,
+    double? rotationDeg,
+    bool? mirrored,
+    String? treadDepthM,
+    int? treadCount,
+    int? firstFlightTreads,
+    String? widthM,
+  }) {
+    return RoomStair(
+      id: id ?? this.id,
+      label: label ?? this.label,
+      shape: shape ?? this.shape,
+      xM: xM ?? this.xM,
+      yM: yM ?? this.yM,
+      rotationDeg: rotationDeg ?? this.rotationDeg,
+      mirrored: mirrored ?? this.mirrored,
+      treadDepthM: treadDepthM ?? this.treadDepthM,
+      treadCount: treadCount ?? this.treadCount,
+      firstFlightTreads: firstFlightTreads ?? this.firstFlightTreads,
+      widthM: widthM ?? this.widthM,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'shape': shape == StairShape.lShape ? 'lShape' : 'straight',
+        'xM': xM,
+        'yM': yM,
+        'rotationDeg': rotationDeg,
+        'mirrored': mirrored,
+        'treadDepthM': treadDepthM,
+        'treadCount': treadCount,
+        'firstFlightTreads': firstFlightTreads,
+        'widthM': widthM,
+      };
+
+  factory RoomStair.fromJson(Map<String, dynamic> json) {
+    final shapeStr = json['shape'] as String? ?? 'straight';
+    final count = (json['treadCount'] as num?)?.toInt() ?? 12;
+    final safeCount = count < 1 ? 1 : count;
+    final rawFirst = (json['firstFlightTreads'] as num?)?.toInt() ??
+        (safeCount / 2).ceil();
+    return RoomStair(
+      id: json['id'] as String? ??
+          'st_${DateTime.now().millisecondsSinceEpoch}',
+      label: json['label'] as String? ?? 'S1',
+      shape: shapeStr == 'lShape' ? StairShape.lShape : StairShape.straight,
+      xM: (json['xM'] as num?)?.toDouble() ?? 0.0,
+      yM: (json['yM'] as num?)?.toDouble() ?? 0.0,
+      rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0.0,
+      mirrored: json['mirrored'] as bool? ?? false,
+      treadDepthM: json['treadDepthM'] as String? ?? '0.28',
+      treadCount: safeCount,
+      firstFlightTreads: rawFirst < 1 ? 1 : rawFirst,
+      widthM: json['widthM'] as String? ?? '0.90',
+    );
+  }
+}
+
 class RoomPassage {
   final String id;
   final String floorId;
@@ -962,6 +1061,7 @@ class InternalRoom {
   final String lastDoorWidthM;
   final String lastDoorHeightM;
   final bool isStairwell;
+  final List<RoomStair> stairs;
   final RoomPlanPlacement? planPlacement;
   final String notes;
   final int updatedAtMillis;
@@ -986,6 +1086,7 @@ class InternalRoom {
     this.lastDoorWidthM = '0.80',
     this.lastDoorHeightM = '2.10',
     this.isStairwell = false,
+    this.stairs = const [],
     this.planPlacement,
     this.notes = '',
     required this.updatedAtMillis,
@@ -1012,6 +1113,7 @@ class InternalRoom {
     String? lastDoorWidthM,
     String? lastDoorHeightM,
     bool? isStairwell,
+    List<RoomStair>? stairs,
     RoomPlanPlacement? planPlacement,
     bool clearPlanPlacement = false,
     String? notes,
@@ -1039,6 +1141,7 @@ class InternalRoom {
       lastDoorWidthM: lastDoorWidthM ?? this.lastDoorWidthM,
       lastDoorHeightM: lastDoorHeightM ?? this.lastDoorHeightM,
       isStairwell: isStairwell ?? this.isStairwell,
+      stairs: stairs ?? this.stairs,
       planPlacement:
           clearPlanPlacement ? null : (planPlacement ?? this.planPlacement),
       notes: notes ?? this.notes,
@@ -1066,6 +1169,7 @@ class InternalRoom {
         'lastDoorWidthM': lastDoorWidthM,
         'lastDoorHeightM': lastDoorHeightM,
         'isStairwell': isStairwell,
+        'stairs': stairs.map((s) => s.toJson()).toList(),
         'planPlacement': planPlacement?.toJson(),
         'notes': notes,
         'updatedAtMillis': updatedAtMillis,
@@ -1099,6 +1203,9 @@ class InternalRoom {
       lastDoorWidthM: json['lastDoorWidthM'] as String? ?? '0.80',
       lastDoorHeightM: json['lastDoorHeightM'] as String? ?? '2.10',
       isStairwell: json['isStairwell'] as bool? ?? false,
+      stairs: (json['stairs'] as List<dynamic>? ?? [])
+          .map((e) => RoomStair.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
       planPlacement: json['planPlacement'] != null
           ? RoomPlanPlacement.fromJson(
               Map<String, dynamic>.from(json['planPlacement'] as Map))
