@@ -851,12 +851,14 @@ class RoomPlanPlacement {
   final double yM;
   final double rotationDeg;
   final bool isPlaced;
+  final bool isLocked;
 
   const RoomPlanPlacement({
     required this.xM,
     required this.yM,
     required this.rotationDeg,
     required this.isPlaced,
+    this.isLocked = false,
   });
 
   RoomPlanPlacement copyWith({
@@ -864,12 +866,14 @@ class RoomPlanPlacement {
     double? yM,
     double? rotationDeg,
     bool? isPlaced,
+    bool? isLocked,
   }) {
     return RoomPlanPlacement(
       xM: xM ?? this.xM,
       yM: yM ?? this.yM,
       rotationDeg: rotationDeg ?? this.rotationDeg,
       isPlaced: isPlaced ?? this.isPlaced,
+      isLocked: isLocked ?? this.isLocked,
     );
   }
 
@@ -878,6 +882,7 @@ class RoomPlanPlacement {
         'yM': yM,
         'rotationDeg': rotationDeg,
         'isPlaced': isPlaced,
+        'isLocked': isLocked,
       };
 
   factory RoomPlanPlacement.fromJson(Map<String, dynamic> json) {
@@ -886,6 +891,7 @@ class RoomPlanPlacement {
       yM: (json['yM'] as num?)?.toDouble() ?? 0.0,
       rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0.0,
       isPlaced: json['isPlaced'] as bool? ?? false,
+      isLocked: json['isLocked'] as bool? ?? false,
     );
   }
 }
@@ -1242,18 +1248,61 @@ class InternalFloor {
   final String id;
   final String name;
   final int orderIndex;
+  final String? backgroundImagePath;
+  final double bgOffsetXM;
+  final double bgOffsetYM;
+  final double bgWidthM;
+  final double bgRotationDeg;
+  final double bgOpacity;
+  final bool bgVisible;
+  final bool bgLocked;
+  final bool roomsLocked;
 
   const InternalFloor({
     required this.id,
     required this.name,
     required this.orderIndex,
+    this.backgroundImagePath,
+    this.bgOffsetXM = 0.0,
+    this.bgOffsetYM = 0.0,
+    this.bgWidthM = 12.0,
+    this.bgRotationDeg = 0.0,
+    this.bgOpacity = 0.45,
+    this.bgVisible = true,
+    this.bgLocked = false,
+    this.roomsLocked = false,
   });
 
-  InternalFloor copyWith({String? id, String? name, int? orderIndex}) {
+  InternalFloor copyWith({
+    String? id,
+    String? name,
+    int? orderIndex,
+    String? backgroundImagePath,
+    bool clearBackgroundImagePath = false,
+    double? bgOffsetXM,
+    double? bgOffsetYM,
+    double? bgWidthM,
+    double? bgRotationDeg,
+    double? bgOpacity,
+    bool? bgVisible,
+    bool? bgLocked,
+    bool? roomsLocked,
+  }) {
     return InternalFloor(
       id: id ?? this.id,
       name: name ?? this.name,
       orderIndex: orderIndex ?? this.orderIndex,
+      backgroundImagePath: clearBackgroundImagePath
+          ? null
+          : (backgroundImagePath ?? this.backgroundImagePath),
+      bgOffsetXM: bgOffsetXM ?? this.bgOffsetXM,
+      bgOffsetYM: bgOffsetYM ?? this.bgOffsetYM,
+      bgWidthM: bgWidthM ?? this.bgWidthM,
+      bgRotationDeg: bgRotationDeg ?? this.bgRotationDeg,
+      bgOpacity: bgOpacity ?? this.bgOpacity,
+      bgVisible: bgVisible ?? this.bgVisible,
+      bgLocked: bgLocked ?? this.bgLocked,
+      roomsLocked: roomsLocked ?? this.roomsLocked,
     );
   }
 
@@ -1261,13 +1310,34 @@ class InternalFloor {
         'id': id,
         'name': name,
         'orderIndex': orderIndex,
+        if (backgroundImagePath != null)
+          'backgroundImagePath': backgroundImagePath,
+        'bgOffsetXM': bgOffsetXM,
+        'bgOffsetYM': bgOffsetYM,
+        'bgWidthM': bgWidthM,
+        'bgRotationDeg': bgRotationDeg,
+        'bgOpacity': bgOpacity,
+        'bgVisible': bgVisible,
+        'bgLocked': bgLocked,
+        'roomsLocked': roomsLocked,
       };
 
   factory InternalFloor.fromJson(Map<String, dynamic> json) {
+    final rawW = (json['bgWidthM'] as num?)?.toDouble() ?? 12.0;
+    final rawOp = (json['bgOpacity'] as num?)?.toDouble() ?? 0.45;
     return InternalFloor(
       id: json['id'] as String? ?? 'floor_0',
       name: json['name'] as String? ?? 'Piano Terra',
       orderIndex: (json['orderIndex'] as num?)?.toInt() ?? 0,
+      backgroundImagePath: json['backgroundImagePath'] as String?,
+      bgOffsetXM: (json['bgOffsetXM'] as num?)?.toDouble() ?? 0.0,
+      bgOffsetYM: (json['bgOffsetYM'] as num?)?.toDouble() ?? 0.0,
+      bgWidthM: rawW.isFinite && rawW >= 0.5 ? rawW : 12.0,
+      bgRotationDeg: (json['bgRotationDeg'] as num?)?.toDouble() ?? 0.0,
+      bgOpacity: rawOp.isFinite ? rawOp.clamp(0.05, 1.0).toDouble() : 0.45,
+      bgVisible: json['bgVisible'] as bool? ?? true,
+      bgLocked: json['bgLocked'] as bool? ?? false,
+      roomsLocked: json['roomsLocked'] as bool? ?? false,
     );
   }
 }

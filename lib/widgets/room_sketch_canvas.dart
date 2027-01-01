@@ -6,7 +6,9 @@ import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
+import '../services/plan_edge_detector.dart';
 import 'photo_preview_modal.dart';
+import 'plan_trace_modal.dart';
 
 class RoomSketchCanvas extends StatefulWidget {
   final InternalRoom room;
@@ -20,6 +22,15 @@ class RoomSketchCanvas extends StatefulWidget {
   final ValueChanged<({double zoom, double panX, double panY})>
       onUpdatePhotoTransform;
   final VoidCallback onClearPhoto;
+  final void Function(
+    List<RoomSketchVertex> verts,
+    List<DetectedWallOpening> detectedOpenings, {
+    double? zoom,
+    double? panX,
+    double? panY,
+    String? summary,
+  })? onApplyPlanTrace;
+  final ValueChanged<Size>? onCanvasSizeChanged;
 
   const RoomSketchCanvas({
     super.key,
@@ -33,6 +44,8 @@ class RoomSketchCanvas extends StatefulWidget {
     this.onPickPhotoWithSource,
     required this.onUpdatePhotoTransform,
     required this.onClearPhoto,
+    this.onApplyPlanTrace,
+    this.onCanvasSizeChanged,
   });
 
   @override
@@ -68,6 +81,10 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
   List<Offset> _freehandStroke = [];
   ui.Image? _decodedPhoto;
   String? _decodedPhotoPath;
+  PlanSnapIndex? _snapIndex;
+  bool _magnetEnabled = true;
+  PlanSnapResult? _activeSnap;
+  Size _lastCanvasSize = Size.zero;
 
   @override
   void initState() {
@@ -116,10 +133,12 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
   Future<void> _syncPhotoImage() async {
     final path = widget.room.sketchPhotoPath;
     if (path == null || path.isEmpty || !File(path).existsSync()) {
-      if (mounted && _decodedPhoto != null) {
+      if (mounted && (_decodedPhoto != null || _snapIndex != null)) {
         setState(() {
           _decodedPhoto = null;
           _decodedPhotoPath = null;
+          _snapIndex = null;
+          _activeSnap = null;
         });
       }
       return;
@@ -130,9 +149,69 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       setState(() {
         _decodedPhoto = img;
         _decodedPhotoPath = path;
+        _snapIndex = null;
+        _activeSnap = null;
       });
+      if (img != null) {
+        final idx = await PlanSnapIndex.buildFromUiImage(img);
+        if (mounted && widget.room.sketchPhotoPath == path) {
+          setState(() => _snapIndex = idx);
+        }
+      }
     } else {
       img?.dispose();
+    }
+  }
+
+  Future<void> _openFullscreenTraceModal({
+    bool triggerAutoDetect = false,
+  }) async {
+    final path = widget.room.sketchPhotoPath;
+    if (path == null || path.isEmpty || !File(path).existsSync()) return;
+    final srcSize = (_lastCanvasSize.width > 20 && _lastCanvasSize.height > 20)
+        ? _lastCanvasSize
+        : const Size(360, 295);
+
+    final result = await showPlanTraceFullscreenModal(
+      context,
+      room: widget.room,
+      decodedPhoto: _decodedPhoto,
+      snapIndex: _snapIndex,
+      sourceCanvasSize: srcSize,
+      sourceZoom: _liveZoom,
+      sourcePanX: _livePanX,
+      sourcePanY: _livePanY,
+      isDarkTheme: widget.isDarkTheme,
+      initialMagnetEnabled: _magnetEnabled,
+      triggerAutoDetectOnOpen: triggerAutoDetect,
+    );
+    if (!mounted || result == null) return;
+
+    setState(() {
+      _magnetEnabled = result.magnetEnabled;
+      _liveZoom = result.photoZoom.clamp(_minZoom, _maxZoom).toDouble();
+      _livePanX = result.photoPanX;
+      _livePanY = result.photoPanY;
+      _photoLocked = true;
+      _panPhotoToolActive = false;
+    });
+
+    if (widget.onApplyPlanTrace != null) {
+      widget.onApplyPlanTrace!(
+        result.vertices,
+        result.applyDetectedOpenings ? result.detectedOpenings : const [],
+        zoom: _liveZoom,
+        panX: _livePanX,
+        panY: _livePanY,
+        summary: result.summary,
+      );
+    } else {
+      widget.onUpdatePhotoTransform((
+        zoom: _liveZoom,
+        panX: _livePanX,
+        panY: _livePanY,
+      ));
+      widget.onChangeVertices(result.vertices);
     }
   }
 
@@ -319,13 +398,42 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       final idx = _draggingVertexIdx!;
       final isPhoto = widget.room.sketchMode == 'PHOTO';
       if (isPhoto) {
+        Offset targetPx = pos;
+        PlanSnapResult? snap;
+        if (_magnetEnabled && _snapIndex != null && _decodedPhoto != null) {
+          final mapper = PlanCoordinateMapper(
+            canvasSize: size,
+            imgWidth: _decodedPhoto!.width.toDouble(),
+            imgHeight: _decodedPhoto!.height.toDouble(),
+            zoom: _liveZoom,
+            panX: _livePanX,
+            panY: _livePanY,
+          );
+          final others = <Offset>[];
+          for (int i = 0; i < widget.room.sketchVertices.length; i++) {
+            if (i == idx) continue;
+            final v = widget.room.sketchVertices[i];
+            others.add(
+              Offset((v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height),
+            );
+          }
+          snap = _snapIndex!.snapCanvasPoint(
+            pos,
+            mapper,
+            otherCanvasVerts: others,
+          );
+          targetPx = snap.canvasPos;
+        }
         final xPct =
-            ((pos.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
+            ((targetPx.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
         final yPct =
-            ((pos.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
+            ((targetPx.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
         final next = [...widget.room.sketchVertices];
         next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
-        setState(() => _dragFingerLocal = pos);
+        setState(() {
+          _dragFingerLocal = targetPx;
+          _activeSnap = snap;
+        });
         widget.onChangeVertices(next);
       } else {
         final clamped = Offset(
@@ -425,6 +533,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       _dragFingerLocal = null;
       _dragStartPos = null;
       _liveDragPts = null;
+      _activeSnap = null;
       _isFreehandDrawing = false;
       _isPinchingOrPanningPhoto = false;
       _freehandStroke = [];
@@ -550,14 +659,36 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                           () => _panPhotoToolActive = !_panPhotoToolActive),
                 ),
                 _SmallToolBtn(
-                  icon: _photoLocked ? Icons.lock : Icons.lock_open,
-                  label: _photoLocked ? 'Sblocca' : 'Blocca',
+                  icon: Icons.grid_goldenratio,
+                  label: 'Calamita',
+                  accent: _magnetEnabled,
                   onTap: widget.isClosed
                       ? null
-                      : () => setState(() {
-                            _photoLocked = !_photoLocked;
+                      : () => setState(() => _magnetEnabled = !_magnetEnabled),
+                ),
+                _SmallToolBtn(
+                  icon: Icons.auto_fix_high,
+                  label: 'Rileva stanza',
+                  onTap: widget.isClosed
+                      ? null
+                      : () => _openFullscreenTraceModal(triggerAutoDetect: true),
+                ),
+                _SmallToolBtn(
+                  icon: _photoLocked ? Icons.lock : Icons.lock_open,
+                  label: _photoLocked ? 'Sblocca' : 'Blocca',
+                  accent: !_photoLocked,
+                  onTap: widget.isClosed
+                      ? null
+                      : () {
+                          final locking = !_photoLocked;
+                          setState(() {
+                            _photoLocked = locking;
                             if (_photoLocked) _panPhotoToolActive = false;
-                          }),
+                          });
+                          if (locking) {
+                            _openFullscreenTraceModal();
+                          }
+                        },
                 ),
                 _SmallToolBtn(
                   icon: Icons.photo_camera_outlined,
@@ -574,12 +705,15 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                 ),
                 _SmallToolBtn(
                   icon: Icons.open_in_full,
-                  label: 'Schermo intero',
-                  onTap: () => showPhotoPreviewModal(
-                    context,
-                    imagePath: widget.room.sketchPhotoPath!,
-                    title: 'Foto ${widget.room.name}',
-                  ),
+                  label: 'Disegna grande',
+                  accent: true,
+                  onTap: widget.isClosed
+                      ? () => showPhotoPreviewModal(
+                            context,
+                            imagePath: widget.room.sketchPhotoPath!,
+                            title: 'Foto ${widget.room.name}',
+                          )
+                      : () => _openFullscreenTraceModal(),
                 ),
               ],
             ],
@@ -687,6 +821,15 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
             final width = constraints.maxWidth;
             final height = _canvasExpanded ? 460.0 : 295.0;
             final size = Size(width, height);
+            if (_lastCanvasSize != size) {
+              _lastCanvasSize = size;
+              final cb = widget.onCanvasSizeChanged;
+              if (cb != null && size.width > 20 && size.height > 20) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) cb(size);
+                });
+              }
+            }
 
             return AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -798,6 +941,11 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                           photoZoom: _liveZoom,
                           photoPanX: _livePanX,
                           photoPanY: _livePanY,
+                          activeSnap: _activeSnap,
+                          snapCornersImg:
+                              (isPhotoMode && _magnetEnabled && _snapIndex != null)
+                                  ? _snapIndex!.cornersImg
+                                  : const [],
                         ),
                       ),
                     // Bottom helper strip
@@ -997,6 +1145,8 @@ class _RoomSketchPainter extends CustomPainter {
   final double photoZoom;
   final double photoPanX;
   final double photoPanY;
+  final PlanSnapResult? activeSnap;
+  final List<Point2D> snapCornersImg;
 
   _RoomSketchPainter({
     required this.room,
@@ -1010,6 +1160,8 @@ class _RoomSketchPainter extends CustomPainter {
     required this.photoZoom,
     required this.photoPanX,
     required this.photoPanY,
+    this.activeSnap,
+    this.snapCornersImg = const [],
   });
 
   @override
@@ -1084,6 +1236,29 @@ class _RoomSketchPainter extends CustomPainter {
         path.lineTo(p.dx, p.dy);
       }
       canvas.drawPath(path, strokePaint);
+    }
+
+    // Snap guide line and active snap ring when magnetic snap engages
+    if (activeSnap != null && activeSnap!.isSnapped) {
+      const snapCol = Color(0xFF0891B2);
+      if (activeSnap!.guideFrom != null && activeSnap!.guideTo != null) {
+        _drawDashedLine(
+          canvas,
+          activeSnap!.guideFrom!,
+          activeSnap!.guideTo!,
+          Paint()
+            ..color = snapCol.withAlpha(200)
+            ..strokeWidth = 1.5,
+        );
+      }
+      canvas.drawCircle(
+        activeSnap!.canvasPos,
+        14.0,
+        Paint()
+          ..color = snapCol.withAlpha(210)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
     }
 
     // Technical surveyor crosshair vertices with 45-degree leader tags
@@ -1724,6 +1899,26 @@ class _RoomSketchPainter extends CustomPainter {
         Paint()..filterQuality = FilterQuality.medium,
       );
       canvas.restore();
+
+      if (snapCornersImg.isNotEmpty) {
+        final mapper = PlanCoordinateMapper(
+          canvasSize: size,
+          imgWidth: imgW,
+          imgHeight: imgH,
+          zoom: photoZoom,
+          panX: photoPanX,
+          panY: photoPanY,
+        );
+        for (final c in snapCornersImg) {
+          final cp = mapper.imgToCanvas(c);
+          if ((cp - dragPt).distance > loupeRadius / loupeZoom + 8) continue;
+          canvas.drawCircle(
+            cp,
+            2.8 / loupeZoom,
+            Paint()..color = const Color(0xFF0891B2).withAlpha(210),
+          );
+        }
+      }
     }
 
     _drawSceneGeometry(
@@ -1800,19 +1995,16 @@ class _RoomSketchPainter extends CustomPainter {
         ..strokeWidth = 1.5,
     );
 
-    // Header badge inside loupe top
-    final badgeRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset(loupeCenter.dx, loupeCenter.dy - loupeRadius + 13),
-        width: 82,
-        height: 16,
-      ),
-      const Radius.circular(4),
-    );
-    canvas.drawRRect(badgeRect, Paint()..color = const Color(0xFF1E293B));
+    // Header badge inside loupe top (shows magnetic snap lock state)
+    final isSnapped = activeSnap?.isSnapped ?? false;
+    final badgeText = isSnapped
+        ? '$label · ${activeSnap!.badgeLabel}'
+        : 'LENTE $label (2.8x)';
+    final badgeColor =
+        isSnapped ? const Color(0xFF0891B2) : const Color(0xFF1E293B);
     final tp = TextPainter(
       text: TextSpan(
-        text: 'LENTE $label (2.8x)',
+        text: badgeText,
         style: const TextStyle(
           color: Colors.white,
           fontSize: 9,
@@ -1821,6 +2013,15 @@ class _RoomSketchPainter extends CustomPainter {
       ),
       textDirection: TextDirection.ltr,
     )..layout();
+    final badgeRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(loupeCenter.dx, loupeCenter.dy - loupeRadius + 13),
+        width: math.max(82.0, tp.width + 14.0),
+        height: 16,
+      ),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(badgeRect, Paint()..color = badgeColor);
     tp.paint(
       canvas,
       Offset(loupeCenter.dx - tp.width / 2,

@@ -1207,8 +1207,8 @@ ExternalTriangulationResult solveExternalTriangulation(
 }
 
 String _dxfNum(double val) {
-  if (!val.isFinite || val.abs() < 1e-7) return '0.0';
-  return val.toStringAsFixed(4);
+  final clean = (!val.isFinite || val.abs() < 0.00005) ? 0.0 : val;
+  return clean.toStringAsFixed(4).replaceAll(',', '.');
 }
 
 String _dxfCleanText(String raw) {
@@ -1256,8 +1256,8 @@ String buildExternalTriangulationDxfString(
     track(x2, y2);
     entities.add([
       '0', 'LINE', '8', layer,
-      '10', _dxfNum(x1), '20', _dxfNum(y1), '30', '0.0',
-      '11', _dxfNum(x2), '21', _dxfNum(y2), '31', '0.0',
+      '10', _dxfNum(x1), '20', _dxfNum(y1), '30', _dxfNum(0.0),
+      '11', _dxfNum(x2), '21', _dxfNum(y2), '31', _dxfNum(0.0),
     ].join('\r\n'));
   }
 
@@ -1267,7 +1267,7 @@ String buildExternalTriangulationDxfString(
     track(cx + r, cy + r);
     entities.add([
       '0', 'CIRCLE', '8', layer,
-      '10', _dxfNum(cx), '20', _dxfNum(cy), '30', '0.0',
+      '10', _dxfNum(cx), '20', _dxfNum(cy), '30', _dxfNum(0.0),
       '40', _dxfNum(r),
     ].join('\r\n'));
   }
@@ -1275,17 +1275,15 @@ String buildExternalTriangulationDxfString(
   void pushText(String layer, double x, double y, String raw, double h) {
     final txt = _dxfCleanText(raw);
     if (txt.isEmpty || !x.isFinite || !y.isFinite) return;
+    final safeH = (h.isFinite && h > 0.01) ? h : 0.12;
     track(x, y);
+    final insX = x - txt.length * safeH * 0.30;
+    final insY = y - safeH * 0.5;
     entities.add([
       '0', 'TEXT', '8', layer,
-      '10', _dxfNum(x), '20', _dxfNum(y), '30', '0.0',
-      '40', _dxfNum(h),
+      '10', _dxfNum(insX), '20', _dxfNum(insY), '30', _dxfNum(0.0),
+      '40', _dxfNum(safeH),
       '1', txt,
-      '50', '0.0',
-      '7', 'STANDARD',
-      '72', '1',
-      '11', _dxfNum(x), '21', _dxfNum(y), '31', '0.0',
-      '73', '2',
     ].join('\r\n'));
   }
 
@@ -1417,17 +1415,6 @@ String buildExternalTriangulationDxfString(
     txtH * 1.15,
   );
 
-  final extMinX = rawMinX;
-  final extMinY = rawMinY;
-  final extMaxX = rawMaxX;
-  final extMaxY = titleY + txtH * 1.8;
-  final viewCx = (extMinX + extMaxX) / 2.0;
-  final viewCy = (extMinY + extMaxY) / 2.0;
-  final viewH = math.max(
-    4.0,
-    math.max((extMaxY - extMinY) * 1.25, (extMaxX - extMinX) * 0.8),
-  );
-
   final layerDefs = const [
     ('0', 7),
     ('CAPISALDI', 1),
@@ -1443,50 +1430,21 @@ String buildExternalTriangulationDxfString(
           ].join('\r\n'))
       .toList();
 
-  final header = [
-    '0', 'SECTION', '2', 'HEADER',
-    '9', '\$ACADVER', '1', 'AC1009',
-    '9', '\$INSBASE', '10', '0.0', '20', '0.0', '30', '0.0',
-    '9', '\$EXTMIN', '10', _dxfNum(extMinX), '20', _dxfNum(extMinY), '30', '0.0',
-    '9', '\$EXTMAX', '10', _dxfNum(extMaxX), '20', _dxfNum(extMaxY), '30', '0.0',
-    '9', '\$LIMMIN', '10', _dxfNum(extMinX), '20', _dxfNum(extMinY),
-    '9', '\$LIMMAX', '10', _dxfNum(extMaxX), '20', _dxfNum(extMaxY),
-    '9', '\$LUNITS', '70', '2',
-    '9', '\$LUPREC', '70', '3',
-    '9', '\$CLAYER', '8', '0',
-    '9', '\$TEXTSTYLE', '7', 'STANDARD',
-    '9', '\$TILEMODE', '70', '1',
-    '0', 'ENDSEC',
-  ].join('\r\n');
+  const header = '0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n\$ACADVER\r\n1\r\nAC1009\r\n0\r\nENDSEC';
 
   final tables = [
     '0', 'SECTION', '2', 'TABLES',
-    '0', 'TABLE', '2', 'VPORT', '70', '1',
-    '0', 'VPORT',
-    '2', '*ACTIVE', '70', '0',
-    '10', '0.0', '20', '0.0',
-    '11', '1.0', '21', '1.0',
-    '12', _dxfNum(viewCx), '22', _dxfNum(viewCy),
-    '40', _dxfNum(viewH), '41', '1.5',
-    '0', 'ENDTAB',
-    '0', 'TABLE', '2', 'LTYPE', '70', '1',
-    '0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0',
-    '0', 'ENDTAB',
     '0', 'TABLE', '2', 'LAYER', '70', '${layerEntries.length}',
     ...layerEntries,
-    '0', 'ENDTAB',
-    '0', 'TABLE', '2', 'STYLE', '70', '1',
-    '0', 'STYLE', '2', 'STANDARD', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', '0.18', '3', 'txt', '4', '',
     '0', 'ENDTAB',
     '0', 'ENDSEC',
   ].join('\r\n');
 
-  const blocks = '0\r\nSECTION\r\n2\r\nBLOCKS\r\n0\r\nENDSEC';
   final entSec = [
     '0', 'SECTION', '2', 'ENTITIES',
     ...entities,
     '0', 'ENDSEC',
   ].join('\r\n');
 
-  return '$header\r\n$tables\r\n$blocks\r\n$entSec\r\n0\r\nEOF\r\n';
+  return '$header\r\n$tables\r\n$entSec\r\n0\r\nEOF\r\n';
 }

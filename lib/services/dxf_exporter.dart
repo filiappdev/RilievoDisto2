@@ -42,25 +42,17 @@ class _PlacedRoomExportItem {
   });
 }
 
-class _DxfCollector {
-  final List<String> entities = [];
-  double minX = double.infinity;
-  double minY = double.infinity;
-  double maxX = double.negativeInfinity;
-  double maxY = double.negativeInfinity;
-
-  void trackPoint(double x, double y) {
-    if (!x.isFinite || !y.isFinite) return;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-  }
+String _fmtNum(double val) {
+  final clean = (!val.isFinite || val.abs() < 0.00005) ? 0.0 : val;
+  return clean.toStringAsFixed(4).replaceAll(',', '.');
 }
 
-String _fmtNum(double val) {
-  if (!val.isFinite || val.abs() < 1e-7) return '0.0';
-  return val.toStringAsFixed(4);
+String _sanitizeLayerName(String raw) {
+  final s = raw
+      .trim()
+      .replaceAll(RegExp(r'[\r\n\t\s]+'), '_')
+      .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+  return s.isEmpty ? '0' : s;
 }
 
 String _sanitizeDxfText(String rawText) {
@@ -83,19 +75,14 @@ String _sanitizeDxfText(String rawText) {
       .replaceAll('Ò', "O'")
       .replaceAll('Ù', "U'")
       .replaceAll(RegExp(r'[^\x20-\x7E]'), '')
+      .replaceAll(RegExp(r' {2,}'), ' ')
       .trim();
 }
 
 double _normalizeDeg(double deg) {
+  if (!deg.isFinite) return 0.0;
   final m = ((deg % 360.0) + 360.0) % 360.0;
-  return (m - 360.0).abs() < 1e-6 ? 0.0 : m;
-}
-
-double _makeReadableTextAngleDeg(double ux, double uy) {
-  double deg = (math.atan2(uy, ux) * 180.0) / math.pi;
-  if (deg > 90.0) deg -= 180.0;
-  if (deg <= -90.0) deg += 180.0;
-  return _normalizeDeg(deg);
+  return (m - 360.0).abs() < 1e-4 ? 0.0 : m;
 }
 
 Point2D _rotatePointWorld(
@@ -124,6 +111,7 @@ Point2D _worldToDxf(Point2D p, double shiftX, double shiftY) {
 List<Point2D> _dedupePts(List<Point2D> pts) {
   final out = <Point2D>[];
   for (final p in pts) {
+    if (!p.x.isFinite || !p.y.isFinite) continue;
     if (out.isEmpty ||
         math.sqrt(math.pow(p.x - out.last.x, 2) + math.pow(p.y - out.last.y, 2)) >
             1e-4) {
@@ -179,7 +167,7 @@ List<({double startM, double endM})> _mergeOpeningIntervals(
   return merged;
 }
 
-List<List<Point2D>> _buildInterruptedWallPolylinesDxf(
+List<List<Point2D>> _buildInterruptedWallLoopsDxf(
   _PlacedRoomExportItem item,
   double shiftX,
   double shiftY,
@@ -200,10 +188,12 @@ List<List<Point2D>> _buildInterruptedWallPolylinesDxf(
   final hasAnyOpening = wallIntervals.any((l) => l.isNotEmpty);
 
   if (!hasAnyOpening) {
-    final innerLoop =
-        _dedupePts(item.innerVerts.map((p) => _worldToDxf(p, shiftX, shiftY)).toList());
-    final outerLoop =
-        _dedupePts(item.outerCorners.map((p) => _worldToDxf(p, shiftX, shiftY)).toList());
+    final innerLoop = _dedupePts(
+      item.innerVerts.map((p) => _worldToDxf(p, shiftX, shiftY)).toList(),
+    );
+    final outerLoop = _dedupePts(
+      item.outerCorners.map((p) => _worldToDxf(p, shiftX, shiftY)).toList(),
+    );
     return [
       if (innerLoop.length >= 3) innerLoop,
       if (outerLoop.length >= 3) outerLoop,
@@ -329,80 +319,53 @@ _PlacedRoomExportItem _buildRoomExportItem(
   );
 }
 
-void _pushLwPolyline(
-  _DxfCollector col,
-  String layer,
-  List<Point2D> pts,
-) {
-  final validPts =
-      pts.where((p) => p.x.isFinite && p.y.isFinite).toList(growable: false);
-  if (validPts.length < 2) return;
-  final buf = <String>[
-    '0',
-    'POLYLINE',
-    '8',
-    layer,
-    '66',
-    '1',
-    '70',
-    '1',
-    '10',
-    '0.0',
-    '20',
-    '0.0',
-    '30',
-    '0.0',
-  ];
-  for (final p in validPts) {
-    col.trackPoint(p.x, p.y);
-    buf.addAll([
-      '0',
-      'VERTEX',
-      '8',
-      layer,
-      '10',
-      _fmtNum(p.x),
-      '20',
-      _fmtNum(p.y),
-      '30',
-      '0.0',
-    ]);
-  }
-  buf.addAll(['0', 'SEQEND', '8', layer]);
-  col.entities.add(buf.join('\r\n'));
-}
-
 void _pushLine(
-  _DxfCollector col,
+  List<String> entities,
   String layer,
   Point2D a,
   Point2D b,
 ) {
   if (!a.x.isFinite || !a.y.isFinite || !b.x.isFinite || !b.y.isFinite) return;
-  col.trackPoint(a.x, a.y);
-  col.trackPoint(b.x, b.y);
-  col.entities.add([
+  final dx = b.x - a.x;
+  final dy = b.y - a.y;
+  if (dx * dx + dy * dy < 1e-8) return;
+  final cleanLayer = _sanitizeLayerName(layer);
+  entities.add([
     '0',
     'LINE',
     '8',
-    layer,
+    cleanLayer,
     '10',
     _fmtNum(a.x),
     '20',
     _fmtNum(a.y),
     '30',
-    '0.0',
+    _fmtNum(0.0),
     '11',
     _fmtNum(b.x),
     '21',
     _fmtNum(b.y),
     '31',
-    '0.0',
+    _fmtNum(0.0),
   ].join('\r\n'));
 }
 
+void _pushClosedPolygonAsLines(
+  List<String> entities,
+  String layer,
+  List<Point2D> pts,
+) {
+  final valid = _dedupePts(pts);
+  if (valid.length < 2) return;
+  for (int i = 0; i < valid.length; i++) {
+    final a = valid[i];
+    final b = valid[(i + 1) % valid.length];
+    _pushLine(entities, layer, a, b);
+  }
+}
+
 void _pushArc(
-  _DxfCollector col,
+  List<String> entities,
   String layer,
   Point2D center,
   double radius,
@@ -411,71 +374,68 @@ void _pushArc(
 ) {
   if (!radius.isFinite || radius <= 1e-4) return;
   if (!center.x.isFinite || !center.y.isFinite) return;
-  col.trackPoint(center.x - radius, center.y - radius);
-  col.trackPoint(center.x + radius, center.y + radius);
-  col.entities.add([
+  final a0 = _normalizeDeg(startAngle);
+  final a1 = _normalizeDeg(endAngle);
+  final diff = (a0 - a1).abs();
+  if (math.min(diff, 360.0 - diff) < 1e-3) return;
+  final cleanLayer = _sanitizeLayerName(layer);
+  entities.add([
     '0',
     'ARC',
     '8',
-    layer,
+    cleanLayer,
     '10',
     _fmtNum(center.x),
     '20',
     _fmtNum(center.y),
     '30',
-    '0.0',
+    _fmtNum(0.0),
     '40',
     _fmtNum(radius),
     '50',
-    _fmtNum(_normalizeDeg(startAngle)),
+    _fmtNum(a0),
     '51',
-    _fmtNum(_normalizeDeg(endAngle)),
+    _fmtNum(a1),
   ].join('\r\n'));
 }
 
 void _pushText(
-  _DxfCollector col,
+  List<String> entities,
   String layer,
-  Point2D pos,
+  Point2D centerPos,
   String rawText,
   double heightM,
-  double rotationDeg,
 ) {
   final clean = _sanitizeDxfText(rawText);
-  if (clean.isEmpty || !pos.x.isFinite || !pos.y.isFinite) return;
-  col.trackPoint(pos.x, pos.y);
-  col.entities.add([
+  if (clean.isEmpty || !centerPos.x.isFinite || !centerPos.y.isFinite) return;
+  final h = (heightM.isFinite && heightM > 0.01) ? heightM : 0.12;
+  // Strictly R12 baseline-left TEXT (codes 8, 10, 20, 30, 40, 1):
+  // offset slightly so text appears centered around centerPos.
+  final approxHalfW = clean.length * h * 0.30;
+  final insX = centerPos.x - approxHalfW;
+  final insY = centerPos.y - h * 0.5;
+  final cleanLayer = _sanitizeLayerName(layer);
+  entities.add([
     '0',
     'TEXT',
     '8',
-    layer,
+    cleanLayer,
     '10',
-    _fmtNum(pos.x),
+    _fmtNum(insX),
     '20',
-    _fmtNum(pos.y),
+    _fmtNum(insY),
     '30',
-    '0.0',
+    _fmtNum(0.0),
     '40',
-    _fmtNum(heightM),
+    _fmtNum(h),
     '1',
     clean,
-    '50',
-    _fmtNum(_normalizeDeg(rotationDeg)),
-    '7',
-    'STANDARD',
-    '72',
-    '1',
-    '11',
-    _fmtNum(pos.x),
-    '21',
-    _fmtNum(pos.y),
-    '31',
-    '0.0',
-    '73',
-    '2',
   ].join('\r\n'));
 }
 
+/// Generates a minimal, strictly compliant AutoCAD DXF R12 (AC1009) ASCII file
+/// containing only HEADER ($ACADVER = AC1009), TABLES (LAYER), ENTITIES
+/// (pure LINE, ARC, TEXT) and EOF with CRLF (\r\n) line endings.
 String buildBuildingDxfString(InternalSurveyData internalData) {
   final sortedFloors = [...internalData.floors]
     ..sort((a, b) => a.orderIndex.compareTo(b.orderIndex));
@@ -489,7 +449,6 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
   List<InternalRoom> roomsOnFloor(int floorIdx, InternalFloor fl) {
     return internalData.rooms.where((r) {
       if (r.floorId == fl.id) return true;
-      // Recover legacy/orphaned rooms whose floorId does not match any floor
       if (floorIdx == 0 && !validFloorIds.contains(r.floorId)) return true;
       return false;
     }).toList();
@@ -564,16 +523,16 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
   final shiftX = rawMinX.isFinite ? -rawMinX + 1.0 : 0.0;
   final shiftY = rawMinY.isFinite ? -rawMinY + 1.0 : 0.0;
 
-  final col = _DxfCollector();
+  final entities = <String>[];
   final layerDefs = <({String name, int aci})>[];
 
   for (final group in itemsByFloor) {
     final palette = _floorAciPalette[group.floorIdx % _floorAciPalette.length];
     final prefix = 'P${group.floorIdx}';
-    final wallLayer = '${prefix}_MURI';
-    final openingsLayer = '${prefix}_PORTE_FINESTRE';
-    final stairsLayer = '${prefix}_SCALE';
-    final textLayer = '${prefix}_TESTI_QUOTE';
+    final wallLayer = _sanitizeLayerName('${prefix}_MURI');
+    final openingsLayer = _sanitizeLayerName('${prefix}_PORTE_FINESTRE');
+    final stairsLayer = _sanitizeLayerName('${prefix}_SCALE');
+    final textLayer = _sanitizeLayerName('${prefix}_TESTI_QUOTE');
 
     layerDefs.addAll([
       (name: wallLayer, aci: palette.wallAci),
@@ -583,16 +542,15 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
     ]);
 
     for (final item in group.items) {
-      final loops = _buildInterruptedWallPolylinesDxf(item, shiftX, shiftY);
+      final loops = _buildInterruptedWallLoopsDxf(item, shiftX, shiftY);
       for (final loop in loops) {
-        _pushLwPolyline(col, wallLayer, loop);
+        _pushClosedPolygonAsLines(entities, wallLayer, loop);
       }
 
       for (int wIdx = 0; wIdx < item.frames.length; wIdx++) {
         final f = item.frames[wIdx];
         if (wIdx >= item.room.walls.length) continue;
         final wall = item.room.walls[wIdx];
-        final wallAngleDxf = _makeReadableTextAngleDeg(f.ux, -f.uy);
         final wallMidDxf = _worldToDxf(
           Point2D(
             (f.innerA.x + f.innerB.x) / 2.0 + f.inX * 0.18,
@@ -602,12 +560,11 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
           shiftY,
         );
         _pushText(
-          col,
+          entities,
           textLayer,
           wallMidDxf,
           '${wall.code}: ${f.lengthM.toStringAsFixed(2)} m',
           0.11,
-          wallAngleDxf,
         );
 
         for (final op in resolveWallOpeningsForRender(wall, f.lengthM)) {
@@ -625,15 +582,15 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
           final oStart = _worldToDxf(oStartW, shiftX, shiftY);
           final oEnd = _worldToDxf(oEndW, shiftX, shiftY);
 
-          _pushLine(col, openingsLayer, iStart, oStart);
-          _pushLine(col, openingsLayer, iEnd, oEnd);
+          _pushLine(entities, openingsLayer, iStart, oStart);
+          _pushLine(entities, openingsLayer, iEnd, oEnd);
 
           if (op.kind == OpeningKind.finestra || op.isPortafinestra) {
-            _pushLine(col, openingsLayer, iStart, iEnd);
-            _pushLine(col, openingsLayer, oStart, oEnd);
+            _pushLine(entities, openingsLayer, iStart, iEnd);
+            _pushLine(entities, openingsLayer, oStart, oEnd);
 
             _pushLine(
-              col,
+              entities,
               openingsLayer,
               _worldToDxf(
                 f.wallPointAtFraction(start, 0.42),
@@ -647,7 +604,7 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
               ),
             );
             _pushLine(
-              col,
+              entities,
               openingsLayer,
               _worldToDxf(
                 f.wallPointAtFraction(start, 0.58),
@@ -681,7 +638,7 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
             final latchDxf = _worldToDxf(latchW, shiftX, shiftY);
             final openTipDxf = _worldToDxf(openTipW, shiftX, shiftY);
 
-            _pushLine(col, openingsLayer, hingeDxf, openTipDxf);
+            _pushLine(entities, openingsLayer, hingeDxf, openTipDxf);
 
             final angLatch =
                 (math.atan2(latchDxf.y - hingeDxf.y, latchDxf.x - hingeDxf.x) * 180.0) /
@@ -694,7 +651,7 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
                     (latchDxf.y - hingeDxf.y) * (openTipDxf.x - hingeDxf.x);
             final arcStart = crossDxf >= 0 ? angLatch : angTip;
             final arcEnd = crossDxf >= 0 ? angTip : angLatch;
-            _pushArc(col, openingsLayer, hingeDxf, w, arcStart, arcEnd);
+            _pushArc(entities, openingsLayer, hingeDxf, w, arcStart, arcEnd);
           }
 
           final hVal = parseNumericMeasureM(op.heightM);
@@ -715,32 +672,29 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
             shiftY,
           );
           _pushText(
-            col,
+            entities,
             textLayer,
             opTextDxf,
             '${w.toStringAsFixed(2)}/$hStr$hpStr',
             0.10,
-            wallAngleDxf,
           );
         }
       }
 
       final centerDxf = _worldToDxf(item.centroid, shiftX, shiftY);
       _pushText(
-        col,
+        entities,
         textLayer,
         Point2D(centerDxf.x, centerDxf.y + 0.13),
         item.room.name,
         0.18,
-        0.0,
       );
       _pushText(
-        col,
+        entities,
         textLayer,
         Point2D(centerDxf.x, centerDxf.y - 0.13),
         '${item.solved.areaSqm.toStringAsFixed(2)} mq',
         0.14,
-        0.0,
       );
 
       for (final sg in item.stairGeoms) {
@@ -749,11 +703,11 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
           final polyDxf = g.outerPolygon
               .map((p) => _worldToDxf(p, shiftX, shiftY))
               .toList();
-          _pushLwPolyline(col, stairsLayer, polyDxf);
+          _pushClosedPolygonAsLines(entities, stairsLayer, polyDxf);
         }
         for (final seg in g.treadLines) {
           _pushLine(
-            col,
+            entities,
             stairsLayer,
             _worldToDxf(seg.$1, shiftX, shiftY),
             _worldToDxf(seg.$2, shiftX, shiftY),
@@ -762,26 +716,25 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
         if (g.walkLine.length >= 2) {
           for (int k = 0; k < g.walkLine.length - 1; k++) {
             _pushLine(
-              col,
+              entities,
               stairsLayer,
               _worldToDxf(g.walkLine[k], shiftX, shiftY),
               _worldToDxf(g.walkLine[k + 1], shiftX, shiftY),
             );
           }
           final tipDxf = _worldToDxf(g.arrowTip, shiftX, shiftY);
-          _pushLine(col, stairsLayer, tipDxf,
+          _pushLine(entities, stairsLayer, tipDxf,
               _worldToDxf(g.arrowLeft, shiftX, shiftY));
-          _pushLine(col, stairsLayer, tipDxf,
+          _pushLine(entities, stairsLayer, tipDxf,
               _worldToDxf(g.arrowRight, shiftX, shiftY));
         }
         final stLabelDxf = _worldToDxf(g.labelCenter, shiftX, shiftY);
         _pushText(
-          col,
+          entities,
           textLayer,
           stLabelDxf,
           '${sg.stair.label} ${sg.stair.treadCount}p',
           0.10,
-          0.0,
         );
       }
     }
@@ -800,16 +753,16 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
       final uy = dy / len;
       final nx = -uy;
       final ny = ux;
-      _pushLine(col, textLayer, p1, p2);
+      _pushLine(entities, textLayer, p1, p2);
       const tick = 0.08;
       _pushLine(
-        col,
+        entities,
         textLayer,
         Point2D(p1.x - nx * tick, p1.y - ny * tick),
         Point2D(p1.x + nx * tick, p1.y + ny * tick),
       );
       _pushLine(
-        col,
+        entities,
         textLayer,
         Point2D(p2.x - nx * tick, p2.y - ny * tick),
         Point2D(p2.x + nx * tick, p2.y + ny * tick),
@@ -817,99 +770,88 @@ String buildBuildingDxfString(InternalSurveyData internalData) {
       final tx = (ux + nx) * 0.055;
       final ty = (uy + ny) * 0.055;
       _pushLine(
-        col,
+        entities,
         textLayer,
         Point2D(p1.x - tx, p1.y - ty),
         Point2D(p1.x + tx, p1.y + ty),
       );
       _pushLine(
-        col,
+        entities,
         textLayer,
         Point2D(p2.x - tx, p2.y - ty),
         Point2D(p2.x + tx, p2.y + ty),
       );
-      final angDeg = _makeReadableTextAngleDeg(ux, uy);
       final mid = Point2D(
         (p1.x + p2.x) / 2.0 + nx * 0.14,
         (p1.y + p2.y) / 2.0 + ny * 0.14,
       );
-      _pushText(col, textLayer, mid, q.displayText, 0.13, angDeg);
+      _pushText(entities, textLayer, mid, q.displayText, 0.13);
     }
   }
-
-  final extMinX = col.minX.isFinite ? col.minX : 0.0;
-  final extMinY = col.minY.isFinite ? col.minY : 0.0;
-  final extMaxX = col.maxX.isFinite ? col.maxX : 10.0;
-  final extMaxY = col.maxY.isFinite ? col.maxY : 10.0;
-  final viewCx = (extMinX + extMaxX) / 2.0;
-  final viewCy = (extMinY + extMaxY) / 2.0;
-  final viewH = math.max(
-    5.0,
-    math.max((extMaxY - extMinY) * 1.25, (extMaxX - extMinX) * 0.8),
-  );
 
   // Deduplicate layer names to satisfy strict CAD readers
   final seenLayers = <String>{'0'};
   final layerEntries = <String>[
     [
-      '0', 'LAYER',
-      '2', '0', '70', '0', '62', '7', '6', 'CONTINUOUS',
+      '0',
+      'LAYER',
+      '2',
+      '0',
+      '70',
+      '0',
+      '62',
+      '7',
+      '6',
+      'CONTINUOUS',
     ].join('\r\n'),
   ];
   for (final def in layerDefs) {
-    if (!seenLayers.add(def.name)) continue;
+    final cleanName = _sanitizeLayerName(def.name);
+    if (!seenLayers.add(cleanName)) continue;
+    final safeAci = def.aci.clamp(1, 255).toInt();
     layerEntries.add([
-      '0', 'LAYER',
-      '2', def.name, '70', '0', '62', '${def.aci}', '6', 'CONTINUOUS',
+      '0',
+      'LAYER',
+      '2',
+      cleanName,
+      '70',
+      '0',
+      '62',
+      '$safeAci',
+      '6',
+      'CONTINUOUS',
     ].join('\r\n'));
   }
 
-  // DXF R12 (AC1009) opens cleanly in AutoCAD, LibreCAD, QCAD, FreeCAD, Autodesk Viewer, and mobile CAD apps
-  final header = [
-    '0', 'SECTION', '2', 'HEADER',
-    '9', '\$ACADVER', '1', 'AC1009',
-    '9', '\$INSBASE', '10', '0.0', '20', '0.0', '30', '0.0',
-    '9', '\$EXTMIN', '10', _fmtNum(extMinX), '20', _fmtNum(extMinY), '30', '0.0',
-    '9', '\$EXTMAX', '10', _fmtNum(extMaxX), '20', _fmtNum(extMaxY), '30', '0.0',
-    '9', '\$LIMMIN', '10', _fmtNum(extMinX), '20', _fmtNum(extMinY),
-    '9', '\$LIMMAX', '10', _fmtNum(extMaxX), '20', _fmtNum(extMaxY),
-    '9', '\$LUNITS', '70', '2',
-    '9', '\$LUPREC', '70', '3',
-    '9', '\$CLAYER', '8', '0',
-    '9', '\$TEXTSTYLE', '7', 'STANDARD',
-    '9', '\$TILEMODE', '70', '1',
-    '0', 'ENDSEC',
-  ].join('\r\n');
+  const header = '0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n\$ACADVER\r\n1\r\nAC1009\r\n0\r\nENDSEC';
 
   final tables = [
-    '0', 'SECTION', '2', 'TABLES',
-    '0', 'TABLE', '2', 'VPORT', '70', '1',
-    '0', 'VPORT',
-    '2', '*ACTIVE', '70', '0',
-    '10', '0.0', '20', '0.0',
-    '11', '1.0', '21', '1.0',
-    '12', _fmtNum(viewCx), '22', _fmtNum(viewCy),
-    '40', _fmtNum(viewH), '41', '1.5',
-    '0', 'ENDTAB',
-    '0', 'TABLE', '2', 'LTYPE', '70', '1',
-    '0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0',
-    '0', 'ENDTAB',
-    '0', 'TABLE', '2', 'LAYER', '70', '${layerEntries.length}',
+    '0',
+    'SECTION',
+    '2',
+    'TABLES',
+    '0',
+    'TABLE',
+    '2',
+    'LAYER',
+    '70',
+    '${layerEntries.length}',
     ...layerEntries,
-    '0', 'ENDTAB',
-    '0', 'TABLE', '2', 'STYLE', '70', '1',
-    '0', 'STYLE', '2', 'STANDARD', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', '0.18', '3', 'txt', '4', '',
-    '0', 'ENDTAB',
-    '0', 'ENDSEC',
+    '0',
+    'ENDTAB',
+    '0',
+    'ENDSEC',
   ].join('\r\n');
 
-  const blocks = '0\r\nSECTION\r\n2\r\nBLOCKS\r\n0\r\nENDSEC';
-
-  final entities = [
-    '0', 'SECTION', '2', 'ENTITIES',
-    ...col.entities,
-    '0', 'ENDSEC',
+  final entitiesSec = [
+    '0',
+    'SECTION',
+    '2',
+    'ENTITIES',
+    ...entities,
+    '0',
+    'ENDSEC',
   ].join('\r\n');
 
-  return '$header\r\n$tables\r\n$blocks\r\n$entities\r\n0\r\nEOF\r\n';
+  return '$header\r\n$tables\r\n$entitiesSec\r\n0\r\nEOF\r\n';
 }

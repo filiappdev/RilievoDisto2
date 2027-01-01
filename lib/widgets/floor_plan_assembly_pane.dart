@@ -1,6 +1,10 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
+import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
 
 class _DoorAnchor {
@@ -89,6 +93,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
   void initState() {
     super.initState();
     _selectedRoomId = widget.internalData.activeRoomId;
+    _syncBgImage();
+  }
+
+  @override
+  void dispose() {
+    _decodedBgImage?.dispose();
+    _decodedBgImage = null;
+    super.dispose();
   }
 
   @override
@@ -107,6 +119,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         _selectedRoomId = null;
       }
     }
+    _syncBgImage();
   }
   double _gridStepM = 0.10;
   double _zoom = 1.0;
@@ -126,13 +139,447 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
   ({Point2D pt, String label})? _snapIndicator;
   ({Point2D a, Point2D b})? _collinearGuide;
 
-  // Quote placement state (supports both 2-tap and drag)
+  // Quote placement & editing state (supports 2-tap, drag, select, and endpoint resize)
   Point2D? _quoteStartWorld;
   Point2D? _quoteDragOrigin;
   Point2D? _quotePreviewWorld;
   bool _quoteDragged = false;
+  String? _selectedQuoteId;
+  String? _draggingQuoteId;
+  int? _draggingQuoteEnd; // 0 = P1, 1 = P2
+
+  // Floor plan background image state
+  ui.Image? _decodedBgImage;
+  String? _decodedBgPath;
+  bool _bgPanelOpen = false;
+  bool _editingBackground = false;
+  bool _calibratingBgScale = false;
+  Point2D? _bgCalibPt1;
+  Point2D? _bgCalibPt2;
+  bool _isDraggingBg = false;
+  double _dragStartBgOffsetXM = 0.0;
+  double _dragStartBgOffsetYM = 0.0;
+  double _dragStartBgWidthM = 12.0;
+
+  // Multi-step Undo history for Planimetria actions
+  final List<InternalSurveyData> _undoStack = [];
+  bool _dragUndoPushed = false;
+  static const int _maxUndoSteps = 25;
 
   static const _gridSteps = <double>[0.05, 0.10, 0.25, 0.50];
+
+  void _pushUndo() {
+    if (widget.isClosed) return;
+    _undoStack.add(widget.internalData);
+    if (_undoStack.length > _maxUndoSteps) {
+      _undoStack.removeAt(0);
+    }
+  }
+
+  void _undoLastAction() {
+    if (_undoStack.isEmpty || widget.isClosed) return;
+    final prev = _undoStack.removeLast();
+    widget.onChangeInternalData(prev);
+    setState(() {
+      _snapIndicator = null;
+      _collinearGuide = null;
+    });
+    _syncBgImage();
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(
+          _undoStack.isEmpty
+              ? 'Ultima modifica annullata.'
+              : 'Modifica annullata (${_undoStack.length} altri passaggi disponibili).',
+        ),
+      ),
+    );
+  }
+
+  void _toggleAllRoomsLock() {
+    if (widget.isClosed) return;
+    final nextLocked = !_activeFloor.roomsLocked;
+    _updateActiveFloor((f) => f.copyWith(roomsLocked: nextLocked));
+    if (nextLocked && _moveWholeFloor) {
+      setState(() => _moveWholeFloor = false);
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(
+          nextLocked
+              ? 'Tutti i vani bloccati: non si sposteranno per errore.'
+              : 'Vani sbloccati: ora puoi spostarli sulla planimetria.',
+        ),
+      ),
+    );
+  }
+
+  void _toggleRoomLock(InternalRoom room) {
+    if (widget.isClosed || room.planPlacement == null) return;
+    final nextLocked = !room.planPlacement!.isLocked;
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        rooms: widget.internalData.rooms
+            .map((r) => r.id == room.id
+                ? r.copyWith(
+                    planPlacement:
+                        room.planPlacement!.copyWith(isLocked: nextLocked),
+                    updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+                  )
+                : r)
+            .toList(),
+      ),
+    );
+  }
+
+  void _lockAllOtherRooms(InternalRoom keepRoom) {
+    if (widget.isClosed) return;
+    final active = _activeFloor;
+    final floorId = active.id;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hasFloor = widget.internalData.floors.any((f) => f.id == floorId);
+    final nextFloors = hasFloor
+        ? widget.internalData.floors
+            .map((f) => f.id == floorId ? f.copyWith(roomsLocked: false) : f)
+            .toList()
+        : [active.copyWith(roomsLocked: false)];
+    _pushUndo();
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        floors: nextFloors,
+        activeFloorId: floorId,
+        rooms: widget.internalData.rooms.map((r) {
+          if (r.floorId != floorId || r.planPlacement?.isPlaced != true) {
+            return r;
+          }
+          final lock = r.id != keepRoom.id;
+          return r.copyWith(
+            planPlacement: r.planPlacement!.copyWith(isLocked: lock),
+            updatedAtMillis: now,
+          );
+        }).toList(),
+      ),
+    );
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 3),
+        content: Text(
+          'Bloccati gli altri vani: solo "${keepRoom.name}" è spostabile.',
+        ),
+      ),
+    );
+  }
+
+  void _updateActiveFloor(InternalFloor Function(InternalFloor) updater) {
+    final active = _activeFloor;
+    final hasInList = widget.internalData.floors.any((f) => f.id == active.id);
+    final nextFloors = hasInList
+        ? widget.internalData.floors
+            .map((f) => f.id == active.id ? updater(f) : f)
+            .toList()
+        : [updater(active)];
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        floors: nextFloors,
+        activeFloorId: active.id,
+      ),
+    );
+  }
+
+  Future<void> _syncBgImage() async {
+    final path = _activeFloor.backgroundImagePath;
+    if (path == null || path.isEmpty || !File(path).existsSync()) {
+      if (_decodedBgImage != null || _decodedBgPath != null) {
+        final prev = _decodedBgImage;
+        _decodedBgImage = null;
+        _decodedBgPath = null;
+        prev?.dispose();
+        if (mounted) setState(() {});
+      }
+      return;
+    }
+    if (path == _decodedBgPath && _decodedBgImage != null) return;
+    _decodedBgPath = path;
+    final img = await decodeFileUiImage(path);
+    if (!mounted) {
+      img?.dispose();
+      return;
+    }
+    if (_activeFloor.backgroundImagePath == path) {
+      final prev = _decodedBgImage;
+      setState(() => _decodedBgImage = img);
+      prev?.dispose();
+    } else {
+      img?.dispose();
+    }
+  }
+
+  Future<void> _pickFloorBackgroundImage() async {
+    if (widget.isClosed) return;
+    final floorRoomsWithPhoto = _roomsForFloor(_activeFloor)
+        .where((r) =>
+            r.sketchPhotoPath != null &&
+            r.sketchPhotoPath!.isNotEmpty &&
+            File(r.sketchPhotoPath!).existsSync())
+        .toList();
+    final uniqueRoomSources = <({String roomName, String path})>[];
+    final seenPaths = <String>{};
+    for (final r in floorRoomsWithPhoto) {
+      final p = r.sketchPhotoPath!;
+      if (seenPaths.add(p)) {
+        uniqueRoomSources.add((roomName: r.name, path: p));
+      }
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Text(
+                'Planimetria di sottofondo',
+                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined,
+                  color: Color(0xFF0284C7)),
+              title: const Text('Scegli immagine da galleria'),
+              onTap: () => Navigator.of(ctx).pop('GALLERY'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined,
+                  color: Color(0xFFE30613)),
+              title: const Text('Scatta foto planimetria'),
+              onTap: () => Navigator.of(ctx).pop('CAMERA'),
+            ),
+            if (uniqueRoomSources.isNotEmpty) ...[
+              const Divider(height: 8),
+              for (final src in uniqueRoomSources)
+                ListTile(
+                  leading: const Icon(Icons.layers_outlined,
+                      color: Color(0xFF16A34A)),
+                  title: Text('Usa planimetria da "${src.roomName}"'),
+                  subtitle: const Text('Riutilizza subito la foto già caricata'),
+                  onTap: () => Navigator.of(ctx).pop('PATH:${src.path}'),
+                ),
+            ],
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted || widget.isClosed) return;
+
+    String? selectedPath;
+    if (choice.startsWith('PATH:')) {
+      selectedPath = choice.substring(5);
+    } else {
+      final src =
+          choice == 'CAMERA' ? ImageSource.camera : ImageSource.gallery;
+      try {
+        final picked = await ImagePicker().pickImage(
+          source: src,
+          imageQuality: 92,
+          maxWidth: 2400,
+        );
+        if (picked != null) selectedPath = picked.path;
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Impossibile aprire immagine: $e')),
+          );
+        }
+        return;
+      }
+    }
+    if (selectedPath == null || selectedPath.isEmpty || !mounted) return;
+    _updateActiveFloor(
+      (f) => f.copyWith(
+        backgroundImagePath: selectedPath,
+        bgVisible: true,
+        bgLocked: false,
+      ),
+    );
+    setState(() {
+      _bgPanelOpen = true;
+      _editingBackground = false;
+      _calibratingBgScale = false;
+      _bgCalibPt1 = null;
+      _bgCalibPt2 = null;
+      _quoteToolActive = false;
+      _moveWholeFloor = false;
+    });
+    _syncBgImage();
+  }
+
+  void _removeFloorBackgroundWithUndo() {
+    if (widget.isClosed) return;
+    final prev = _activeFloor;
+    if (prev.backgroundImagePath == null) return;
+    _updateActiveFloor(
+      (f) => f.copyWith(clearBackgroundImagePath: true),
+    );
+    setState(() {
+      _bgPanelOpen = false;
+      _editingBackground = false;
+      _calibratingBgScale = false;
+      _bgCalibPt1 = null;
+      _bgCalibPt2 = null;
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: const Text('Planimetria di sottofondo rimossa.'),
+        action: SnackBarAction(
+          label: 'Annulla',
+          onPressed: () {
+            if (!mounted || widget.isClosed) return;
+            widget.onChangeInternalData(
+              widget.internalData.copyWith(
+                floors: widget.internalData.floors
+                    .map((f) => f.id == prev.id ? prev : f)
+                    .toList(),
+              ),
+            );
+            setState(() => _bgPanelOpen = true);
+            _syncBgImage();
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _finishBgScaleCalibration(Point2D p1, Point2D p2) async {
+    final measured =
+        math.sqrt(math.pow(p2.x - p1.x, 2) + math.pow(p2.y - p1.y, 2));
+    if (measured < 0.05) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('I due punti sono troppo vicini: riprova.'),
+        ),
+      );
+      setState(() {
+        _bgCalibPt1 = null;
+        _bgCalibPt2 = null;
+      });
+      return;
+    }
+    setState(() => _bgCalibPt2 = p2);
+    final ctrl = TextEditingController(text: measured.toStringAsFixed(2));
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Calibra scala planimetria'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Inserisci la misura reale in metri tra i due punti selezionati '
+              '(es. la lunghezza di una parete nota):',
+              style: TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Misura reale (m)',
+                hintText: 'Es. 1.15',
+                suffixText: 'm',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style:
+                FilledButton.styleFrom(backgroundColor: const Color(0xFFE30613)),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('Calibra'),
+          ),
+        ],
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose);
+    if (!mounted) return;
+    final realM =
+        raw == null ? null : double.tryParse(raw.trim().replaceAll(',', '.'));
+    if (realM == null || !realM.isFinite || realM < 0.05) {
+      setState(() {
+        _calibratingBgScale = false;
+        _bgCalibPt1 = null;
+        _bgCalibPt2 = null;
+      });
+      return;
+    }
+    final floor = _activeFloor;
+    final ratio = (realM / measured).clamp(0.05, 20.0);
+    final nextWidth = (floor.bgWidthM * ratio).clamp(1.0, 200.0).toDouble();
+    final effRatio = nextWidth / math.max(0.5, floor.bgWidthM);
+    final midX = (p1.x + p2.x) / 2.0;
+    final midY = (p1.y + p2.y) / 2.0;
+    final nextOx = midX + (floor.bgOffsetXM - midX) * effRatio;
+    final nextOy = midY + (floor.bgOffsetYM - midY) * effRatio;
+    _updateActiveFloor(
+      (f) => f.copyWith(
+        bgWidthM: nextWidth,
+        bgOffsetXM: nextOx,
+        bgOffsetYM: nextOy,
+        bgLocked: true,
+      ),
+    );
+    setState(() {
+      _calibratingBgScale = false;
+      _editingBackground = false;
+      _bgCalibPt1 = null;
+      _bgCalibPt2 = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Scala calibrata a ${realM.toStringAsFixed(2)} m e sfondo bloccato '
+          '(larghezza planimetria: ${nextWidth.toStringAsFixed(1)} m).',
+        ),
+      ),
+    );
+  }
+
+  void _rotateBgBy(double deltaDeg) {
+    if (widget.isClosed || _activeFloor.bgLocked) return;
+    double raw = ((_activeFloor.bgRotationDeg + deltaDeg) % 360.0 + 360.0) % 360.0;
+    for (final ortho in [0.0, 90.0, 180.0, 270.0, 360.0]) {
+      if ((raw - ortho).abs() < 1.5) {
+        raw = ortho % 360.0;
+        break;
+      }
+    }
+    _updateActiveFloor((f) => f.copyWith(bgRotationDeg: raw));
+  }
 
   Point2D _rotatePoint(
     Point2D pt,
@@ -542,8 +989,13 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         startY = sumY / validY;
       }
     }
+    final bgPath = floor.backgroundImagePath;
+    final hasBgPath =
+        bgPath != null && bgPath.isNotEmpty && File(bgPath).existsSync();
     final newRoom = createEmptyRoom(floor.id, floorRooms.length + 1).copyWith(
       name: name.trim(),
+      sketchMode: hasBgPath ? 'PHOTO' : null,
+      sketchPhotoPath: hasBgPath ? bgPath : null,
       planPlacement: RoomPlanPlacement(
         xM: _snapVal(startX, _gridStepM),
         yM: _snapVal(startY, _gridStepM),
@@ -551,8 +1003,13 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         isPlaced: true,
       ),
     );
+    _pushUndo();
     widget.onChangeInternalData(
       widget.internalData.copyWith(
+        floors: widget.internalData.floors.isEmpty
+            ? [floor]
+            : widget.internalData.floors,
+        activeFloorId: floor.id,
         rooms: [...widget.internalData.rooms, newRoom],
         activeRoomId: newRoom.id,
         activeWallId: newRoom.walls.first.id,
@@ -795,10 +1252,113 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     });
   }
 
-  void _rotateRoomBy(InternalRoom room, double deltaDeg) {
+  Future<void> _confirmRemoveRoomFromPlan(InternalRoom room) async {
     if (widget.isClosed) return;
+    final previousPlacement = room.planPlacement;
+    if (previousPlacement == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Color(0xFFDC2626),
+              size: 24,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Togliere "${room.name}" dalla planimetria?'),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Stai rimuovendo questo vano dalla vista planimetria.\n\n'
+          'I dati e le misure salvate in Acquisizione non verranno eliminati. '
+          'Potrai anche premere "Annulla" subito dopo per ripristinarlo '
+          'nella stessa posizione.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE30613),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Togli vano'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || widget.isClosed) return;
+
+    final roomId = room.id;
+    final roomName = room.name;
+    final floorId = room.floorId;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _pushUndo();
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        rooms: widget.internalData.rooms
+            .map((r) => r.id == roomId
+                ? r.copyWith(
+                    planPlacement: previousPlacement.copyWith(isPlaced: false),
+                    updatedAtMillis: now,
+                  )
+                : r)
+            .toList(),
+      ),
+    );
+    setState(() => _selectedRoomId = null);
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('"$roomName" tolto dalla planimetria.'),
+        action: SnackBarAction(
+          label: 'Annulla',
+          onPressed: () {
+            if (!mounted || widget.isClosed) return;
+            final exists =
+                widget.internalData.rooms.any((r) => r.id == roomId);
+            if (!exists) return;
+            widget.onChangeInternalData(
+              widget.internalData.copyWith(
+                activeFloorId: floorId,
+                activeRoomId: roomId,
+                rooms: widget.internalData.rooms
+                    .map((r) => r.id == roomId
+                        ? r.copyWith(
+                            planPlacement:
+                                previousPlacement.copyWith(isPlaced: true),
+                            updatedAtMillis:
+                                DateTime.now().millisecondsSinceEpoch,
+                          )
+                        : r)
+                    .toList(),
+              ),
+            );
+            setState(() => _selectedRoomId = roomId);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _rotateRoomBy(
+    InternalRoom room,
+    double deltaDeg, {
+    bool recordUndo = true,
+  }) {
+    if (widget.isClosed || _activeFloor.roomsLocked) return;
     final pl = room.planPlacement;
-    if (pl == null) return;
+    if (pl == null || pl.isLocked) return;
+    if (recordUndo) _pushUndo();
     double raw = ((pl.rotationDeg + deltaDeg) % 360.0 + 360.0) % 360.0;
     for (final ortho in [0.0, 90.0, 180.0, 270.0, 360.0]) {
       if ((raw - ortho).abs() < 3.0) {
@@ -888,14 +1448,17 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     final nextY = double.tryParse(yCtrl.text.trim().replaceAll(',', '.'));
     final nextRotRaw =
         double.tryParse(rotCtrl.text.trim().replaceAll(',', '.'));
-    xCtrl.dispose();
-    yCtrl.dispose();
-    rotCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      xCtrl.dispose();
+      yCtrl.dispose();
+      rotCtrl.dispose();
+    });
     if (ok != true || !mounted) return;
     final normRot = nextRotRaw != null
         ? (((nextRotRaw % 360.0) + 360.0) % 360.0)
         : pl.rotationDeg;
     final now = DateTime.now().millisecondsSinceEpoch;
+    _pushUndo();
     widget.onChangeInternalData(
       widget.internalData.copyWith(
         rooms: widget.internalData.rooms
@@ -957,10 +1520,16 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     List<_FloorRoomGeom> geoms,
     Size size,
   ) {
-    if (_dragStartTf != null && (_draggingRoomId != null || _isDraggingFloor)) {
+    if (_dragStartTf != null &&
+        (_draggingRoomId != null ||
+            _isDraggingFloor ||
+            _isDraggingBg ||
+            (_isPinching && _editingBackground && !_activeFloor.bgLocked))) {
       return _dragStartTf!;
     }
-    if (geoms.isEmpty) {
+    final activeFloor = _activeFloor;
+    final hasVisibleBg = activeFloor.bgVisible && _decodedBgImage != null;
+    if (geoms.isEmpty && !hasVisibleBg) {
       return (
         scale: 35.0 * _zoom,
         offsetX: size.width / 2 + _panOffset.dx,
@@ -969,6 +1538,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     }
     double minX = double.infinity, maxX = double.negativeInfinity;
     double minY = double.infinity, maxY = double.negativeInfinity;
+    if (hasVisibleBg && geoms.isEmpty) {
+      final bgW = activeFloor.bgWidthM;
+      final bgH = bgW * (_decodedBgImage!.height / math.max(1, _decodedBgImage!.width));
+      minX = activeFloor.bgOffsetXM - bgW / 2.0;
+      maxX = activeFloor.bgOffsetXM + bgW / 2.0;
+      minY = activeFloor.bgOffsetYM - bgH / 2.0;
+      maxY = activeFloor.bgOffsetYM + bgH / 2.0;
+    }
     for (final g in geoms) {
       for (final p in g.outerCorners) {
         if (p.x < minX) minX = p.x;
@@ -1233,6 +1810,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       y2M: p2.y,
       timestampMillis: DateTime.now().millisecondsSinceEpoch,
     );
+    _pushUndo();
     widget.onChangeInternalData(
       widget.internalData.copyWith(
         quotes: [...widget.internalData.quotes, newQuote],
@@ -1242,11 +1820,111 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       _quoteStartWorld = null;
       _quotePreviewWorld = null;
       _snapIndicator = null;
+      _selectedQuoteId = newQuote.id;
+      _selectedRoomId = null;
     });
+  }
+
+  FloorPlanQuote? _findQuoteById(String id) {
+    for (final q in widget.internalData.quotes) {
+      if (q.id == id) return q;
+    }
+    return null;
+  }
+
+  ({String quoteId, int endIdx})? _hitTestQuoteEndpoint(
+    Offset localPx,
+    List<FloorPlanQuote> quotes,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    if (_selectedQuoteId == null) return null;
+    final sel = _findQuoteById(_selectedQuoteId!);
+    if (sel == null || !quotes.any((q) => q.id == sel.id)) return null;
+    final p1 = Offset(sel.x1M * tf.scale + tf.offsetX, sel.y1M * tf.scale + tf.offsetY);
+    final p2 = Offset(sel.x2M * tf.scale + tf.offsetX, sel.y2M * tf.scale + tf.offsetY);
+    final d1 = (localPx - p1).distance;
+    final d2 = (localPx - p2).distance;
+    const hitRadius = 24.0;
+    if (d1 <= hitRadius && d1 <= d2) return (quoteId: sel.id, endIdx: 0);
+    if (d2 <= hitRadius) return (quoteId: sel.id, endIdx: 1);
+    return null;
+  }
+
+  FloorPlanQuote? _hitTestQuoteSegment(
+    Offset localPx,
+    List<FloorPlanQuote> quotes,
+    ({double scale, double offsetX, double offsetY}) tf,
+  ) {
+    FloorPlanQuote? best;
+    double bestDist = 20.0;
+    for (final q in quotes.reversed) {
+      final p1 = Offset(q.x1M * tf.scale + tf.offsetX, q.y1M * tf.scale + tf.offsetY);
+      final p2 = Offset(q.x2M * tf.scale + tf.offsetX, q.y2M * tf.scale + tf.offsetY);
+      final mid = Offset((p1.dx + p2.dx) / 2.0, (p1.dy + p2.dy) / 2.0);
+      final dMid = (localPx - mid).distance;
+      final vx = p2.dx - p1.dx;
+      final vy = p2.dy - p1.dy;
+      final lenSq = vx * vx + vy * vy;
+      double dSeg;
+      if (lenSq < 1e-4) {
+        dSeg = (localPx - p1).distance;
+      } else {
+        final t = (((localPx.dx - p1.dx) * vx + (localPx.dy - p1.dy) * vy) / lenSq)
+            .clamp(0.0, 1.0);
+        final proj = Offset(p1.dx + t * vx, p1.dy + t * vy);
+        dSeg = (localPx - proj).distance;
+      }
+      final d = dMid <= 28.0 ? math.min(dSeg, dMid * 0.65) : dSeg;
+      if (d < bestDist) {
+        bestDist = d;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  void _deleteQuoteWithUndo(FloorPlanQuote q) {
+    if (widget.isClosed) return;
+    final deletedQuote = q;
+    final wasSelected = _selectedQuoteId == q.id;
+    _pushUndo();
+    widget.onChangeInternalData(
+      widget.internalData.copyWith(
+        quotes: widget.internalData.quotes.where((e) => e.id != q.id).toList(),
+      ),
+    );
+    if (wasSelected) {
+      setState(() => _selectedQuoteId = null);
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('Quota "${deletedQuote.displayText}" eliminata.'),
+        action: SnackBarAction(
+          label: 'Annulla',
+          onPressed: () {
+            if (!mounted || widget.isClosed) return;
+            if (widget.internalData.quotes.any((e) => e.id == deletedQuote.id)) {
+              return;
+            }
+            widget.onChangeInternalData(
+              widget.internalData.copyWith(
+                quotes: [...widget.internalData.quotes, deletedQuote],
+              ),
+            );
+            setState(() => _selectedQuoteId = deletedQuote.id);
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _editQuoteLabel(FloorPlanQuote q) async {
     if (widget.isClosed) return;
+    final origLen = q.distanceM;
+    final lengthCtrl = TextEditingController(text: origLen.toStringAsFixed(2));
     final ctrl = TextEditingController(text: q.labelOverride ?? '');
     final action = await showDialog<String>(
       context: context,
@@ -1257,7 +1935,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Misura calcolata: ${q.distanceM.toStringAsFixed(3)} m',
+              'Misura attuale: ${origLen.toStringAsFixed(3)} m',
               style: const TextStyle(
                 fontFamily: 'monospace',
                 fontWeight: FontWeight.w700,
@@ -1266,8 +1944,21 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             ),
             const SizedBox(height: 10),
             TextField(
+              controller: lengthCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Lunghezza (m)',
+                hintText: 'Es. 2.45',
+                suffixText: 'm',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
               controller: ctrl,
-              autofocus: true,
+              autofocus: false,
               decoration: const InputDecoration(
                 labelText: 'Testo personalizzato (opzionale)',
                 hintText: 'Lascia vuoto per mostrare la misura in m',
@@ -1275,12 +1966,20 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                 isDense: true,
               ),
             ),
+            const SizedBox(height: 8),
+            const Text(
+              'Suggerimento: puoi anche selezionare la quota sulla planimetria '
+              'e trascinare i pallini P1 / P2 per riposizionarla.',
+              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+            ),
           ],
         ),
         actions: [
-          TextButton(
+          TextButton.icon(
             onPressed: () => Navigator.of(ctx).pop('DELETE'),
-            child: const Text('Elimina',
+            icon: const Icon(Icons.delete_outline,
+                size: 16, color: Color(0xFFDC2626)),
+            label: const Text('Elimina',
                 style: TextStyle(color: Color(0xFFDC2626))),
           ),
           TextButton(
@@ -1296,24 +1995,46 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         ],
       ),
     );
+    final rawLength = lengthCtrl.text.trim().replaceAll(',', '.');
+    final parsedLen = double.tryParse(rawLength);
     final customText = ctrl.text.trim();
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      lengthCtrl.dispose();
+      ctrl.dispose();
+    });
     if (action == null || !mounted) return;
     if (action == 'DELETE') {
-      widget.onChangeInternalData(
-        widget.internalData.copyWith(
-          quotes: widget.internalData.quotes.where((e) => e.id != q.id).toList(),
-        ),
-      );
+      _deleteQuoteWithUndo(q);
       return;
     }
+    double nextX2 = q.x2M;
+    double nextY2 = q.y2M;
+    if (parsedLen != null &&
+        parsedLen.isFinite &&
+        parsedLen >= 0.05 &&
+        origLen >= 1e-4 &&
+        (parsedLen - origLen).abs() >= 0.005) {
+      final ux = (q.x2M - q.x1M) / origLen;
+      final uy = (q.y2M - q.y1M) / origLen;
+      nextX2 = q.x1M + ux * parsedLen;
+      nextY2 = q.y1M + uy * parsedLen;
+    }
+    _pushUndo();
     widget.onChangeInternalData(
       widget.internalData.copyWith(
         quotes: widget.internalData.quotes
             .map((e) => e.id == q.id
                 ? (customText.isEmpty
-                    ? e.copyWith(clearLabelOverride: true)
-                    : e.copyWith(labelOverride: customText))
+                    ? e.copyWith(
+                        x2M: nextX2,
+                        y2M: nextY2,
+                        clearLabelOverride: true,
+                      )
+                    : e.copyWith(
+                        x2M: nextX2,
+                        y2M: nextY2,
+                        labelOverride: customText,
+                      ))
                 : e)
             .toList(),
       ),
@@ -1343,7 +2064,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 
     if (_isPinching) {
       _draggingRoomId = null;
+      _draggingQuoteId = null;
+      _draggingQuoteEnd = null;
       _isDraggingFloor = false;
+      _isDraggingBg = false;
+      if (_editingBackground && !widget.isClosed && !_activeFloor.bgLocked) {
+        _dragStartBgOffsetXM = _activeFloor.bgOffsetXM;
+        _dragStartBgOffsetYM = _activeFloor.bgOffsetYM;
+        _dragStartBgWidthM = _activeFloor.bgWidthM;
+      }
       return;
     }
 
@@ -1351,6 +2080,22 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       (details.localFocalPoint.dx - tf.offsetX) / tf.scale,
       (details.localFocalPoint.dy - tf.offsetY) / tf.scale,
     );
+
+    if (_calibratingBgScale && !widget.isClosed) {
+      return;
+    }
+
+    if (_editingBackground && !widget.isClosed && !_activeFloor.bgLocked) {
+      _dragStartBgOffsetXM = _activeFloor.bgOffsetXM;
+      _dragStartBgOffsetYM = _activeFloor.bgOffsetYM;
+      _dragStartBgWidthM = _activeFloor.bgWidthM;
+      setState(() {
+        _isDraggingBg = true;
+        _draggingRoomId = null;
+        _isDraggingFloor = false;
+      });
+      return;
+    }
 
     if (_quoteToolActive && !widget.isClosed) {
       final snapped =
@@ -1366,7 +2111,26 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       return;
     }
 
-    if (_moveWholeFloor && !widget.isClosed) {
+    // Check if dragging an endpoint handle (P1/P2) of the currently selected quote
+    if (!widget.isClosed && _selectedQuoteId != null) {
+      final endHit = _hitTestQuoteEndpoint(
+        details.localFocalPoint,
+        _floorQuotes,
+        tf,
+      );
+      if (endHit != null) {
+        setState(() {
+          _draggingQuoteId = endHit.quoteId;
+          _draggingQuoteEnd = endHit.endIdx;
+          _draggingRoomId = null;
+          _isDraggingFloor = false;
+        });
+        return;
+      }
+    }
+
+    _dragUndoPushed = false;
+    if (_moveWholeFloor && !widget.isClosed && !_activeFloor.roomsLocked) {
       setState(() => _isDraggingFloor = true);
       return;
     }
@@ -1378,16 +2142,31 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         break;
       }
     }
+    String? dragId = hitId;
     if (hitId != null && !widget.isClosed) {
       final room = _findRoomById(hitId);
-      _dragStartPlacement = room?.planPlacement;
-      if (room == null) hitId = null;
+      final pl = room?.planPlacement;
+      if (room == null) {
+        hitId = null;
+        dragId = null;
+        _dragStartPlacement = null;
+      } else if (_activeFloor.roomsLocked || pl?.isLocked == true) {
+        // Locked: allow selecting the room on tap, but prevent accidental drag (pan canvas instead).
+        dragId = null;
+        _dragStartPlacement = null;
+      } else {
+        _dragStartPlacement = pl;
+      }
     } else {
+      dragId = null;
       _dragStartPlacement = null;
     }
     setState(() {
-      _draggingRoomId = hitId;
-      if (hitId != null) _selectedRoomId = hitId;
+      _draggingRoomId = dragId;
+      if (hitId != null) {
+        _selectedRoomId = hitId;
+        _selectedQuoteId = null;
+      }
     });
   }
 
@@ -1399,16 +2178,31 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     final startTf = _dragStartTf;
     if (startTf == null || _dragStartFocal == null) return;
 
-    // Two-finger pinch zoom + pan
+    // Two-finger pinch zoom + pan (or scale/move background image when editing it)
     if (details.pointerCount >= 2 || _isPinching) {
       _isPinching = true;
-      final nextZoom = (_dragStartZoom * details.scale).clamp(0.3, 8.0).toDouble();
       final deltaFocal = details.localFocalPoint - _dragStartFocal!;
+      if (_editingBackground && !widget.isClosed && !_activeFloor.bgLocked) {
+        final nextWidth =
+            (_dragStartBgWidthM * details.scale).clamp(1.0, 200.0).toDouble();
+        final nextOx = _dragStartBgOffsetXM + deltaFocal.dx / startTf.scale;
+        final nextOy = _dragStartBgOffsetYM + deltaFocal.dy / startTf.scale;
+        _updateActiveFloor(
+          (f) => f.copyWith(
+            bgWidthM: nextWidth,
+            bgOffsetXM: nextOx,
+            bgOffsetYM: nextOy,
+          ),
+        );
+        return;
+      }
+      final nextZoom = (_dragStartZoom * details.scale).clamp(0.3, 8.0).toDouble();
       setState(() {
         _zoom = nextZoom;
         _panOffset = _dragStartPanOffset + deltaFocal;
         _draggingRoomId = null;
         _isDraggingFloor = false;
+        _isDraggingBg = false;
       });
       return;
     }
@@ -1416,6 +2210,65 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     final deltaPx = details.localFocalPoint - _dragStartFocal!;
     final dxM = deltaPx.dx / startTf.scale;
     final dyM = deltaPx.dy / startTf.scale;
+
+    if (_isDraggingBg &&
+        _editingBackground &&
+        !widget.isClosed &&
+        !_activeFloor.bgLocked) {
+      _updateActiveFloor(
+        (f) => f.copyWith(
+          bgOffsetXM: _dragStartBgOffsetXM + dxM,
+          bgOffsetYM: _dragStartBgOffsetYM + dyM,
+        ),
+      );
+      return;
+    }
+
+    // Dragging an endpoint handle (P1 or P2) of an existing quote
+    if (_draggingQuoteId != null &&
+        _draggingQuoteEnd != null &&
+        !widget.isClosed) {
+      final rawWorld = Point2D(
+        (details.localFocalPoint.dx - startTf.offsetX) / startTf.scale,
+        (details.localFocalPoint.dy - startTf.offsetY) / startTf.scale,
+      );
+      final snapped = _snapWorldPoint(
+          rawWorld, [...placedGeoms, ...underlayGeoms], startTf.scale);
+      final target = _findQuoteById(_draggingQuoteId!);
+      if (target != null) {
+        final nextX1 = _draggingQuoteEnd == 0 ? snapped.pt.x : target.x1M;
+        final nextY1 = _draggingQuoteEnd == 0 ? snapped.pt.y : target.y1M;
+        final nextX2 = _draggingQuoteEnd == 1 ? snapped.pt.x : target.x2M;
+        final nextY2 = _draggingQuoteEnd == 1 ? snapped.pt.y : target.y2M;
+        final len =
+            math.sqrt(math.pow(nextX2 - nextX1, 2) + math.pow(nextY2 - nextY1, 2));
+        if (len >= 0.05) {
+          if (!_dragUndoPushed) {
+            _pushUndo();
+            _dragUndoPushed = true;
+          }
+          widget.onChangeInternalData(
+            widget.internalData.copyWith(
+              quotes: widget.internalData.quotes
+                  .map((e) => e.id == target.id
+                      ? e.copyWith(
+                          x1M: nextX1,
+                          y1M: nextY1,
+                          x2M: nextX2,
+                          y2M: nextY2,
+                        )
+                      : e)
+                  .toList(),
+            ),
+          );
+        }
+      }
+      setState(() {
+        _snapIndicator =
+            snapped.label != null ? (pt: snapped.pt, label: snapped.label!) : null;
+      });
+      return;
+    }
 
     // Quote live drag preview
     if (_quoteToolActive &&
@@ -1485,6 +2338,10 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         _snapIndicator = ind;
         _collinearGuide = null;
       });
+      if (!_dragUndoPushed && (snapDx.abs() > 1e-4 || snapDy.abs() > 1e-4)) {
+        _pushUndo();
+        _dragUndoPushed = true;
+      }
       widget.onChangeInternalData(
         widget.internalData.copyWith(
           rooms: widget.internalData.rooms.map((r) {
@@ -1505,9 +2362,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     // Single room drag with absolute start placement (zero drift!) + magnetic snap
     if (_draggingRoomId != null &&
         _dragStartPlacement != null &&
-        !widget.isClosed) {
+        !widget.isClosed &&
+        !_activeFloor.roomsLocked) {
       final movingRoom = _findRoomById(_draggingRoomId!);
-      if (movingRoom == null) return;
+      if (movingRoom == null || movingRoom.planPlacement?.isLocked == true) {
+        return;
+      }
       final candidatePl = _dragStartPlacement!.copyWith(
         xM: _dragStartPlacement!.xM + dxM,
         yM: _dragStartPlacement!.yM + dyM,
@@ -1523,6 +2383,10 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         _snapIndicator = snap.indicator;
         _collinearGuide = snap.guide;
       });
+      if (!_dragUndoPushed && deltaPx.distance > 2.0) {
+        _pushUndo();
+        _dragUndoPushed = true;
+      }
       widget.onChangeInternalData(
         widget.internalData.copyWith(
           rooms: widget.internalData.rooms.map((r) {
@@ -1555,11 +2419,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     }
     setState(() {
       _draggingRoomId = null;
+      _draggingQuoteId = null;
+      _draggingQuoteEnd = null;
       _dragStartPlacement = null;
       _dragStartFocal = null;
       _dragStartTf = null;
       _isDraggingFloor = false;
+      _isDraggingBg = false;
       _isPinching = false;
+      _dragUndoPushed = false;
       _quoteDragOrigin = null;
       _quoteDragged = false;
       _collinearGuide = null;
@@ -1573,7 +2441,36 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     List<_FloorRoomGeom> underlayGeoms,
     ({double scale, double offsetX, double offsetY}) tf,
   ) {
-    if (!_quoteToolActive || widget.isClosed) return;
+    if (widget.isClosed) return;
+    if (_calibratingBgScale) {
+      final rawWorld = Point2D(
+        (details.localPosition.dx - tf.offsetX) / tf.scale,
+        (details.localPosition.dy - tf.offsetY) / tf.scale,
+      );
+      if (_bgCalibPt1 == null) {
+        setState(() {
+          _bgCalibPt1 = rawWorld;
+          _bgCalibPt2 = null;
+        });
+      } else {
+        _finishBgScaleCalibration(_bgCalibPt1!, rawWorld);
+      }
+      return;
+    }
+    if (_editingBackground) return;
+    if (!_quoteToolActive) {
+      final hitQuote =
+          _hitTestQuoteSegment(details.localPosition, _floorQuotes, tf);
+      if (hitQuote != null) {
+        setState(() {
+          _selectedQuoteId = hitQuote.id;
+          _selectedRoomId = null;
+        });
+      } else if (_selectedQuoteId != null) {
+        setState(() => _selectedQuoteId = null);
+      }
+      return;
+    }
     final rawWorld = Point2D(
       (details.localPosition.dx - tf.offsetX) / tf.scale,
       (details.localPosition.dy - tf.offsetY) / tf.scale,
@@ -1711,9 +2608,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                                 );
                                 setState(() {
                                   _selectedRoomId = null;
+                                  _selectedQuoteId = null;
                                   _quoteStartWorld = null;
                                   _quotePreviewWorld = null;
+                                  _editingBackground = false;
+                                  _calibratingBgScale = false;
+                                  _bgCalibPt1 = null;
+                                  _bgCalibPt2 = null;
                                 });
+                                _syncBgImage();
                               }
                             },
                           ),
@@ -1738,6 +2641,43 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    FilterChip(
+                      avatar: Icon(
+                        activeFloor.roomsLocked ? Icons.lock : Icons.lock_open,
+                        size: 15,
+                        color: activeFloor.roomsLocked
+                            ? const Color(0xFFD97706)
+                            : null,
+                      ),
+                      label: Text(
+                        activeFloor.roomsLocked
+                            ? 'Vani bloccati'
+                            : 'Blocca vani',
+                      ),
+                      selected: activeFloor.roomsLocked,
+                      selectedColor: widget.isDarkTheme
+                          ? const Color(0xFF451A03)
+                          : const Color(0xFFFEF3C7),
+                      onSelected:
+                          widget.isClosed ? null : (_) => _toggleAllRoomsLock(),
+                    ),
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.undo,
+                        size: 15,
+                        color: (_undoStack.isNotEmpty && !widget.isClosed)
+                            ? const Color(0xFF0284C7)
+                            : null,
+                      ),
+                      label: Text(
+                        _undoStack.isEmpty
+                            ? 'Undo'
+                            : 'Undo (${_undoStack.length})',
+                      ),
+                      onPressed: (_undoStack.isNotEmpty && !widget.isClosed)
+                          ? _undoLastAction
+                          : null,
+                    ),
                     FilterChip(
                       avatar: const Icon(Icons.bolt, size: 15),
                       label: const Text('Calamita'),
@@ -1774,6 +2714,37 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                       selected: _showWallLengths,
                       onSelected: (v) => setState(() => _showWallLengths = v),
                     ),
+                    FilterChip(
+                      avatar: Icon(
+                        activeFloor.backgroundImagePath != null
+                            ? (activeFloor.bgVisible
+                                ? Icons.layers
+                                : Icons.layers_clear_outlined)
+                            : Icons.image_outlined,
+                        size: 15,
+                        color: activeFloor.backgroundImagePath != null &&
+                                activeFloor.bgVisible
+                            ? const Color(0xFF0284C7)
+                            : null,
+                      ),
+                      label: Text(
+                        activeFloor.backgroundImagePath != null
+                            ? 'Sfondo'
+                            : '+ Sfondo',
+                      ),
+                      selected: _bgPanelOpen &&
+                          activeFloor.backgroundImagePath != null,
+                      onSelected: (activeFloor.backgroundImagePath == null &&
+                              widget.isClosed)
+                          ? null
+                          : (v) {
+                              if (activeFloor.backgroundImagePath == null) {
+                                _pickFloorBackgroundImage();
+                              } else {
+                                setState(() => _bgPanelOpen = v);
+                              }
+                            },
+                    ),
                     if (_underlayFloor != null)
                       FilterChip(
                         label: Text('Sotto: ${_underlayFloor!.name}'),
@@ -1790,6 +2761,8 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                                 _moveWholeFloor = v;
                                 if (v) {
                                   _quoteToolActive = false;
+                                  _editingBackground = false;
+                                  _calibratingBgScale = false;
                                   _quoteStartWorld = null;
                                   _quotePreviewWorld = null;
                                 }
@@ -1804,6 +2777,184 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                     ),
                   ],
                 ),
+                if (_bgPanelOpen && activeFloor.backgroundImagePath != null) ...[
+                  const Divider(height: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          FilterChip(
+                            avatar: Icon(
+                              activeFloor.bgVisible
+                                  ? Icons.visibility
+                                  : Icons.visibility_off,
+                              size: 15,
+                            ),
+                            label: Text(
+                              activeFloor.bgVisible ? 'Visibile' : 'Nascosto',
+                            ),
+                            selected: activeFloor.bgVisible,
+                            onSelected: (v) => _updateActiveFloor(
+                              (f) => f.copyWith(bgVisible: v),
+                            ),
+                          ),
+                          FilterChip(
+                            avatar: Icon(
+                              activeFloor.bgLocked
+                                  ? Icons.lock
+                                  : Icons.lock_open,
+                              size: 15,
+                            ),
+                            label: Text(
+                              activeFloor.bgLocked ? 'Bloccato' : 'Sbloccato',
+                            ),
+                            selected: activeFloor.bgLocked,
+                            onSelected: widget.isClosed
+                                ? null
+                                : (v) {
+                                    _updateActiveFloor(
+                                      (f) => f.copyWith(bgLocked: v),
+                                    );
+                                    if (v && _editingBackground) {
+                                      setState(() => _editingBackground = false);
+                                    }
+                                  },
+                          ),
+                          FilterChip(
+                            avatar: const Icon(Icons.pan_tool_outlined,
+                                size: 15),
+                            label: const Text('Sposta/Scala'),
+                            selected: _editingBackground &&
+                                !activeFloor.bgLocked,
+                            onSelected:
+                                (widget.isClosed || activeFloor.bgLocked)
+                                    ? null
+                                    : (v) => setState(() {
+                                          _editingBackground = v;
+                                          if (v) {
+                                            _calibratingBgScale = false;
+                                            _quoteToolActive = false;
+                                            _moveWholeFloor = false;
+                                            _bgCalibPt1 = null;
+                                            _bgCalibPt2 = null;
+                                          }
+                                        }),
+                          ),
+                          FilterChip(
+                            avatar: const Icon(Icons.straighten,
+                                size: 15, color: Color(0xFF0284C7)),
+                            label: const Text('Calibra 1:1'),
+                            selected: _calibratingBgScale,
+                            onSelected: widget.isClosed
+                                ? null
+                                : (v) => setState(() {
+                                      _calibratingBgScale = v;
+                                      _bgCalibPt1 = null;
+                                      _bgCalibPt2 = null;
+                                      if (v) {
+                                        _editingBackground = false;
+                                        _quoteToolActive = false;
+                                        _moveWholeFloor = false;
+                                      }
+                                    }),
+                          ),
+                          ActionChip(
+                            avatar: const Icon(Icons.swap_horiz, size: 15),
+                            label: const Text('Cambia'),
+                            onPressed: widget.isClosed
+                                ? null
+                                : _pickFloorBackgroundImage,
+                          ),
+                          ActionChip(
+                            avatar: const Icon(Icons.delete_outline,
+                                size: 15, color: Color(0xFFDC2626)),
+                            label: const Text(
+                              'Rimuovi',
+                              style: TextStyle(color: Color(0xFFDC2626)),
+                            ),
+                            onPressed: widget.isClosed
+                                ? null
+                                : _removeFloorBackgroundWithUndo,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Text(
+                            'Opacità:',
+                            style: TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                          Expanded(
+                            child: Slider(
+                              min: 0.1,
+                              max: 1.0,
+                              value: activeFloor.bgOpacity
+                                  .clamp(0.1, 1.0)
+                                  .toDouble(),
+                              activeColor: const Color(0xFF0284C7),
+                              onChanged: (v) => _updateActiveFloor(
+                                (f) => f.copyWith(bgOpacity: v),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${(activeFloor.bgOpacity * 100).round()}%',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Larghezza: ${activeFloor.bgWidthM.toStringAsFixed(1)} m · ${activeFloor.bgRotationDeg.round()}°',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: (widget.isClosed || activeFloor.bgLocked)
+                                ? null
+                                : () => _rotateBgBy(-90),
+                            child: const Text('-90°'),
+                          ),
+                          OutlinedButton(
+                            onPressed: (widget.isClosed || activeFloor.bgLocked)
+                                ? null
+                                : () => _rotateBgBy(-1),
+                            child: const Text('-1°'),
+                          ),
+                          OutlinedButton(
+                            onPressed: (widget.isClosed || activeFloor.bgLocked)
+                                ? null
+                                : () => _rotateBgBy(1),
+                            child: const Text('+1°'),
+                          ),
+                          OutlinedButton(
+                            onPressed: (widget.isClosed || activeFloor.bgLocked)
+                                ? null
+                                : () => _rotateBgBy(90),
+                            child: const Text('+90°'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -1923,6 +3074,74 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         ),
         const SizedBox(height: 8),
 
+        // Contextual instruction banner for Background calibrate / move modes
+        if (_calibratingBgScale)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: widget.isDarkTheme
+                  ? const Color(0xFF0C2D48)
+                  : const Color(0xFFE0F2FE),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF0284C7)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.straighten,
+                    size: 16, color: Color(0xFF0284C7)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _bgCalibPt1 == null
+                        ? 'Calibra scala: tocca il 1° punto di una parete nota sulla planimetria.'
+                        : 'Ora tocca il 2° punto della stessa parete per inserire la misura reale (m).',
+                    style: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _calibratingBgScale = false;
+                    _bgCalibPt1 = null;
+                    _bgCalibPt2 = null;
+                  }),
+                  child: const Text('Annulla'),
+                ),
+              ],
+            ),
+          )
+        else if (_editingBackground && !activeFloor.bgLocked)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: widget.isDarkTheme
+                  ? const Color(0xFF3E3125)
+                  : const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFD97706)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.pan_tool_outlined,
+                    size: 16, color: Color(0xFFD97706)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Trascina per spostare la planimetria di sottofondo · Pizzica 2 dita per ridimensionare.',
+                    style:
+                        TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _editingBackground = false),
+                  child: const Text('Fine'),
+                ),
+              ],
+            ),
+          ),
+
         // Contextual instruction banner for Quota mode
         if (_quoteToolActive)
           Container(
@@ -1961,6 +3180,12 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                       _snapIndicator = null;
                     }),
                     child: const Text('Annulla'),
+                  )
+                else if (quotes.isNotEmpty && !widget.isClosed)
+                  TextButton.icon(
+                    onPressed: () => _deleteQuoteWithUndo(quotes.last),
+                    icon: const Icon(Icons.undo, size: 15),
+                    label: const Text('Annulla ultima'),
                   ),
               ],
             ),
@@ -2005,7 +3230,19 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         painter: _FloorPlanPainter(
                           activeGeoms: placedGeoms,
                           underlayGeoms: underlayGeoms,
+                          bgImage:
+                              activeFloor.bgVisible ? _decodedBgImage : null,
+                          bgOffsetXM: activeFloor.bgOffsetXM,
+                          bgOffsetYM: activeFloor.bgOffsetYM,
+                          bgWidthM: activeFloor.bgWidthM,
+                          bgRotationDeg: activeFloor.bgRotationDeg,
+                          bgOpacity: activeFloor.bgOpacity,
+                          editingBg:
+                              _editingBackground && !activeFloor.bgLocked,
+                          bgCalibPt1: _bgCalibPt1,
+                          bgCalibPt2: _bgCalibPt2,
                           quotes: quotes,
+                          selectedQuoteId: _selectedQuoteId,
                           quoteStart: _quoteStartWorld,
                           quotePreview: _quotePreviewWorld,
                           selectedRoomId: _selectedRoomId,
@@ -2019,7 +3256,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         child: const SizedBox.expand(),
                       ),
                     ),
-                    if (placedGeoms.isEmpty && underlayGeoms.isEmpty)
+                    if (placedGeoms.isEmpty &&
+                        underlayGeoms.isEmpty &&
+                        !(activeFloor.bgVisible && _decodedBgImage != null))
                       Center(
                         child: Container(
                           margin: const EdgeInsets.symmetric(horizontal: 24),
@@ -2095,6 +3334,28 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                       child: Column(
                         children: [
                           _CanvasIconBtn(
+                            icon: activeFloor.roomsLocked
+                                ? Icons.lock
+                                : Icons.lock_open,
+                            tooltip: activeFloor.roomsLocked
+                                ? 'Sblocca tutti i vani'
+                                : 'Blocca tutti i vani',
+                            bgColor: activeFloor.roomsLocked
+                                ? const Color(0xFFD97706)
+                                : null,
+                            color: activeFloor.roomsLocked ? Colors.white : null,
+                            onTap: widget.isClosed ? null : _toggleAllRoomsLock,
+                          ),
+                          const SizedBox(height: 4),
+                          _CanvasIconBtn(
+                            icon: Icons.undo,
+                            tooltip: 'Annulla ultima modifica (Undo)',
+                            onTap: (_undoStack.isNotEmpty && !widget.isClosed)
+                                ? _undoLastAction
+                                : null,
+                          ),
+                          const SizedBox(height: 8),
+                          _CanvasIconBtn(
                             icon: Icons.add,
                             onTap: () => setState(() => _zoom =
                                 (_zoom * 1.25).clamp(0.3, 8.0).toDouble()),
@@ -2124,6 +3385,34 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         ],
                       ),
                     ),
+                    if (_snapIndicator == null && activeFloor.roomsLocked)
+                      Positioned(
+                        left: 10,
+                        top: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD97706).withAlpha(235),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.lock, size: 13, color: Colors.white),
+                              SizedBox(width: 4),
+                              Text(
+                                'Vani bloccati',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (_snapIndicator != null)
                       Positioned(
                         left: 10,
@@ -2236,33 +3525,75 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      FilterChip(
+                        avatar: Icon(
+                          selectedRoom.planPlacement!.isLocked
+                              ? Icons.lock
+                              : Icons.lock_open,
+                          size: 15,
+                          color: selectedRoom.planPlacement!.isLocked
+                              ? const Color(0xFFD97706)
+                              : null,
+                        ),
+                        label: Text(
+                          selectedRoom.planPlacement!.isLocked
+                              ? 'Bloccato'
+                              : 'Blocca',
+                        ),
+                        selected: selectedRoom.planPlacement!.isLocked,
+                        selectedColor: widget.isDarkTheme
+                            ? const Color(0xFF451A03)
+                            : const Color(0xFFFEF3C7),
+                        onSelected: widget.isClosed
+                            ? null
+                            : (_) => _toggleRoomLock(selectedRoom),
+                      ),
+                      if (placedGeoms.length > 1)
+                        OutlinedButton.icon(
+                          onPressed: widget.isClosed
+                              ? null
+                              : () => _lockAllOtherRooms(selectedRoom),
+                          icon: const Icon(Icons.lock_outline, size: 15),
+                          label: const Text('Blocca gli altri'),
+                        ),
                       OutlinedButton(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
                             : () => _rotateRoomBy(selectedRoom, -90),
                         child: const Text('-90°'),
                       ),
                       OutlinedButton(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
                             : () => _rotateRoomBy(selectedRoom, -1),
                         child: const Text('-1°'),
                       ),
                       OutlinedButton(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
                             : () => _rotateRoomBy(selectedRoom, 1),
                         child: const Text('+1°'),
                       ),
                       OutlinedButton(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
                             : () => _rotateRoomBy(selectedRoom, 90),
                         child: const Text('+90°'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
                             : () => _editRoomPlacementDialog(selectedRoom),
                         icon: const Icon(Icons.my_location, size: 15),
@@ -2275,26 +3606,11 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                           label: const Text('Modifica vano'),
                         ),
                       TextButton.icon(
-                        onPressed: widget.isClosed
+                        onPressed: (widget.isClosed ||
+                                activeFloor.roomsLocked ||
+                                selectedRoom.planPlacement!.isLocked)
                             ? null
-                            : () {
-                                widget.onChangeInternalData(
-                                  widget.internalData.copyWith(
-                                    rooms: widget.internalData.rooms
-                                        .map((r) => r.id == selectedRoom.id
-                                            ? r.copyWith(
-                                                planPlacement: selectedRoom
-                                                    .planPlacement!
-                                                    .copyWith(isPlaced: false),
-                                                updatedAtMillis: DateTime.now()
-                                                    .millisecondsSinceEpoch,
-                                              )
-                                            : r)
-                                        .toList(),
-                                  ),
-                                );
-                                setState(() => _selectedRoomId = null);
-                              },
+                            : () => _confirmRemoveRoomFromPlan(selectedRoom),
                         icon: const Icon(Icons.visibility_off,
                             size: 16, color: Color(0xFFE30613)),
                         label: const Text(
@@ -2304,7 +3620,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                       ),
                     ],
                   ),
-                  if (!widget.isClosed) ...[
+                  if (!widget.isClosed &&
+                      !activeFloor.roomsLocked &&
+                      !selectedRoom.planPlacement!.isLocked) ...[
                     const SizedBox(height: 4),
                     Row(
                       children: [
@@ -2324,12 +3642,14 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                                 .clamp(0.0, 359.0)
                                 .toDouble(),
                             activeColor: const Color(0xFFE30613),
+                            onChangeStart: (_) => _pushUndo(),
                             onChanged: (deg) {
                               final snapped = deg.roundToDouble();
                               _rotateRoomBy(
                                 selectedRoom,
                                 snapped -
                                     selectedRoom.planPlacement!.rotationDeg,
+                                recordUndo: false,
                               );
                             },
                           ),
@@ -2545,6 +3865,100 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
             ),
           ),
 
+        // Selected quote quick edit / delete bar
+        if (_selectedQuoteId != null)
+          Builder(
+            builder: (_) {
+              final selList =
+                  quotes.where((q) => q.id == _selectedQuoteId).toList();
+              if (selList.isEmpty) return const SizedBox.shrink();
+              final selQ = selList.first;
+              final hasOverride =
+                  selQ.labelOverride != null && selQ.labelOverride!.trim().isNotEmpty;
+              return Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  color: widget.isDarkTheme
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFF0F9FF),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: Color(0xFF0284C7)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.straighten,
+                                size: 17, color: Color(0xFF0284C7)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Quota selezionata: ${selQ.displayText}',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  Text(
+                                    hasOverride
+                                        ? 'Misura reale: ${selQ.distanceM.toStringAsFixed(2)} m · Trascina P1/P2 per spostarla'
+                                        : 'Trascina i pallini P1 o P2 sulla planimetria per spostarla',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Deseleziona quota',
+                              onPressed: () =>
+                                  setState(() => _selectedQuoteId = null),
+                              icon: const Icon(Icons.close, size: 18),
+                            ),
+                          ],
+                        ),
+                        if (!widget.isClosed) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () => _editQuoteLabel(selQ),
+                                icon: const Icon(Icons.edit_outlined, size: 15),
+                                label: const Text('Modifica'),
+                              ),
+                              TextButton.icon(
+                                onPressed: () => _deleteQuoteWithUndo(selQ),
+                                icon: const Icon(Icons.delete_outline,
+                                    size: 16, color: Color(0xFFDC2626)),
+                                label: const Text(
+                                  'Elimina',
+                                  style: TextStyle(color: Color(0xFFDC2626)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+
         // Custom Floor Plan Quotes list
         if (quotes.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -2563,10 +3977,15 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         style: TextStyle(
                             fontSize: 12.5, fontWeight: FontWeight.w800),
                       ),
-                      Text(
-                        '${quotes.length}',
-                        style: const TextStyle(
-                            fontSize: 11.5, color: Color(0xFF64748B)),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '${quotes.length} · tocca per modificare, × per eliminare',
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(
+                              fontSize: 11, color: Color(0xFF64748B)),
+                        ),
                       ),
                     ],
                   ),
@@ -2575,9 +3994,19 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                     spacing: 6,
                     runSpacing: 6,
                     children: quotes.map((q) {
+                      final isSel = _selectedQuoteId == q.id;
                       return InputChip(
-                        avatar: const Icon(Icons.straighten,
-                            size: 14, color: Color(0xFF0284C7)),
+                        selected: isSel,
+                        selectedColor: widget.isDarkTheme
+                            ? const Color(0xFF451A03)
+                            : const Color(0xFFFEF3C7),
+                        avatar: Icon(
+                          Icons.straighten,
+                          size: 14,
+                          color: isSel
+                              ? const Color(0xFFD97706)
+                              : const Color(0xFF0284C7),
+                        ),
                         label: Text(
                           q.displayText,
                           style: const TextStyle(
@@ -2586,17 +4015,18 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        onPressed:
-                            widget.isClosed ? null : () => _editQuoteLabel(q),
+                        onPressed: widget.isClosed
+                            ? null
+                            : () {
+                                setState(() {
+                                  _selectedQuoteId = q.id;
+                                  _selectedRoomId = null;
+                                });
+                                _editQuoteLabel(q);
+                              },
                         onDeleted: widget.isClosed
                             ? null
-                            : () => widget.onChangeInternalData(
-                                  widget.internalData.copyWith(
-                                    quotes: widget.internalData.quotes
-                                        .where((e) => e.id != q.id)
-                                        .toList(),
-                                  ),
-                                ),
+                            : () => _deleteQuoteWithUndo(q),
                       );
                     }).toList(),
                   ),
@@ -2628,7 +4058,17 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 class _FloorPlanPainter extends CustomPainter {
   final List<_FloorRoomGeom> activeGeoms;
   final List<_FloorRoomGeom> underlayGeoms;
+  final ui.Image? bgImage;
+  final double bgOffsetXM;
+  final double bgOffsetYM;
+  final double bgWidthM;
+  final double bgRotationDeg;
+  final double bgOpacity;
+  final bool editingBg;
+  final Point2D? bgCalibPt1;
+  final Point2D? bgCalibPt2;
   final List<FloorPlanQuote> quotes;
+  final String? selectedQuoteId;
   final Point2D? quoteStart;
   final Point2D? quotePreview;
   final String? selectedRoomId;
@@ -2642,7 +4082,17 @@ class _FloorPlanPainter extends CustomPainter {
   _FloorPlanPainter({
     required this.activeGeoms,
     required this.underlayGeoms,
+    this.bgImage,
+    this.bgOffsetXM = 0.0,
+    this.bgOffsetYM = 0.0,
+    this.bgWidthM = 12.0,
+    this.bgRotationDeg = 0.0,
+    this.bgOpacity = 0.45,
+    this.editingBg = false,
+    this.bgCalibPt1,
+    this.bgCalibPt2,
     required this.quotes,
+    this.selectedQuoteId,
     required this.quoteStart,
     required this.quotePreview,
     required this.selectedRoomId,
@@ -2659,6 +4109,46 @@ class _FloorPlanPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Background planimetry image (below grid lines and CAD rooms)
+    if (bgImage != null) {
+      final img = bgImage!;
+      final imgW = math.max(1, img.width).toDouble();
+      final imgH = math.max(1, img.height).toDouble();
+      final drawW = bgWidthM * tf.scale;
+      final drawH = drawW * (imgH / imgW);
+      final centerPx = _toPx(Point2D(bgOffsetXM, bgOffsetYM));
+      canvas.save();
+      canvas.translate(centerPx.dx, centerPx.dy);
+      if (bgRotationDeg.abs() > 0.01) {
+        canvas.rotate(bgRotationDeg * math.pi / 180.0);
+      }
+      final dst = Rect.fromCenter(
+        center: Offset.zero,
+        width: drawW,
+        height: drawH,
+      );
+      final src = Rect.fromLTWH(0, 0, imgW, imgH);
+      canvas.drawImageRect(
+        img,
+        src,
+        dst,
+        Paint()
+          ..filterQuality = FilterQuality.medium
+          ..color = Colors.white
+              .withAlpha((bgOpacity * 255).round().clamp(12, 255)),
+      );
+      if (editingBg) {
+        canvas.drawRect(
+          dst,
+          Paint()
+            ..color = const Color(0xFFD97706)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+      }
+      canvas.restore();
+    }
+
     // Adaptive metric background grid matching magnetic step
     final minorStep =
         (gridStepM * tf.scale >= 12.0) ? gridStepM : (gridStepM < 0.25 ? 0.5 : 1.0);
@@ -2724,13 +4214,51 @@ class _FloorPlanPainter extends CustomPainter {
 
     // Committed architectural quotes
     for (final q in quotes) {
+      final isSel = q.id == selectedQuoteId;
+      final qColor = isSel ? const Color(0xFFD97706) : const Color(0xFF0284C7);
       _drawDimensionLine(
         canvas,
         Point2D(q.x1M, q.y1M),
         Point2D(q.x2M, q.y2M),
         q.displayText,
-        const Color(0xFF0284C7),
+        qColor,
       );
+      if (isSel) {
+        final pts = [
+          (px: _toPx(Point2D(q.x1M, q.y1M)), tag: 'P1'),
+          (px: _toPx(Point2D(q.x2M, q.y2M)), tag: 'P2'),
+        ];
+        for (final ep in pts) {
+          canvas.drawCircle(
+            ep.px,
+            10,
+            Paint()..color = Colors.white,
+          );
+          canvas.drawCircle(
+            ep.px,
+            10,
+            Paint()
+              ..color = qColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.4,
+          );
+          final tp = TextPainter(
+            text: TextSpan(
+              text: ep.tag,
+              style: TextStyle(
+                color: qColor,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          tp.paint(
+            canvas,
+            Offset(ep.px.dx - tp.width / 2, ep.px.dy - tp.height / 2),
+          );
+        }
+      }
     }
 
     // Live quote preview
@@ -2752,6 +4280,39 @@ class _FloorPlanPainter extends CustomPainter {
           Paint()..color = const Color(0xFFE30613),
         );
       }
+    }
+
+    // Background 1:1 scale calibration markers
+    if (bgCalibPt1 != null) {
+      final p1 = _toPx(bgCalibPt1!);
+      if (bgCalibPt2 != null) {
+        final p2 = _toPx(bgCalibPt2!);
+        canvas.drawLine(
+          p1,
+          p2,
+          Paint()
+            ..color = const Color(0xFF0284C7)
+            ..strokeWidth = 2.6,
+        );
+        canvas.drawCircle(p2, 6.5, Paint()..color = const Color(0xFF0284C7));
+        canvas.drawCircle(
+          p2,
+          10.5,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+      }
+      canvas.drawCircle(p1, 6.5, Paint()..color = const Color(0xFF0284C7));
+      canvas.drawCircle(
+        p1,
+        10.5,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
     }
 
     // Magnetic snap marker
@@ -3161,6 +4722,33 @@ class _FloorPlanPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(cPx.dx - tp.width / 2, cPx.dy - tp.height / 2));
+      if (g.room.planPlacement?.isLocked == true) {
+        final lockCenter = Offset(cPx.dx, cPx.dy + tp.height / 2 + 8);
+        const lockCol = Color(0xFFD97706);
+        // Padlock body
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: lockCenter, width: 9.0, height: 7.0),
+            const Radius.circular(1.5),
+          ),
+          Paint()..color = lockCol,
+        );
+        // Padlock shackle arc
+        canvas.drawArc(
+          Rect.fromCenter(
+            center: Offset(lockCenter.dx, lockCenter.dy - 3.6),
+            width: 5.4,
+            height: 5.4,
+          ),
+          math.pi,
+          math.pi,
+          false,
+          Paint()
+            ..color = lockCol
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+      }
     }
   }
 
@@ -3275,24 +4863,40 @@ class _WallThicknessCmStepper extends StatelessWidget {
 
 class _CanvasIconBtn extends StatelessWidget {
   final IconData icon;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final Color? color;
+  final Color? bgColor;
+  final String? tooltip;
 
-  const _CanvasIconBtn({required this.icon, required this.onTap});
+  const _CanvasIconBtn({
+    required this.icon,
+    required this.onTap,
+    this.color,
+    this.bgColor,
+    this.tooltip,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white.withAlpha(235),
+    final enabled = onTap != null;
+    final btn = Material(
+      color: bgColor ?? Colors.white.withAlpha(enabled ? 235 : 150),
       shape: const CircleBorder(),
-      elevation: 2,
+      elevation: enabled ? 2 : 0,
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(7),
-          child: Icon(icon, size: 18, color: const Color(0xFF1F242B)),
+          child: Icon(
+            icon,
+            size: 18,
+            color: color ??
+                (enabled ? const Color(0xFF1F242B) : const Color(0xFF94A3B8)),
+          ),
         ),
       ),
     );
+    return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
   }
 }
