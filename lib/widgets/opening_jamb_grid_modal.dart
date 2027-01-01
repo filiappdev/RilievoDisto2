@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
+import '../services/platform_capabilities.dart';
 
 class OpeningJambGridModal extends StatefulWidget {
   final WallOpening opening;
@@ -356,7 +357,11 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
       ),
     );
     if (src == null) return null;
-    final picked = await _picker.pickImage(source: src, imageQuality: 90);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 90,
+    );
     if (picked == null) return null;
     final res = await DistoOcrService.instance.readMeasure(
       picked.path,

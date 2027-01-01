@@ -1,11 +1,14 @@
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
+import '../services/platform_capabilities.dart';
 
 class _DoorAnchor {
   final Point2D midInner;
@@ -88,6 +91,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
   bool _showWallLengths = true;
   bool _quoteToolActive = false;
   bool _canvasExpanded = false;
+  final FocusNode _canvasFocusNode = FocusNode();
 
   @override
   void initState() {
@@ -98,6 +102,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
 
   @override
   void dispose() {
+    _canvasFocusNode.dispose();
     _decodedBgImage?.dispose();
     _decodedBgImage = null;
     super.dispose();
@@ -391,8 +396,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
       final src =
           choice == 'CAMERA' ? ImageSource.camera : ImageSource.gallery;
       try {
-        final picked = await ImagePicker().pickImage(
-          source: src,
+        final picked = await pickSurveyImage(
+          ImagePicker(),
+          preferredSource: src,
           imageQuality: 92,
           maxWidth: 2400,
         );
@@ -2054,6 +2060,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
     List<_FloorRoomGeom> underlayGeoms,
     ({double scale, double offsetX, double offsetY}) tf,
   ) {
+    if (!_canvasFocusNode.hasFocus) {
+      _canvasFocusNode.requestFocus();
+    }
     _dragStartFocal = details.localFocalPoint;
     _dragStartZoom = _zoom;
     _dragStartPanOffset = _panOffset;
@@ -3194,7 +3203,9 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
         // Assembly CAD Canvas
         AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          height: _canvasExpanded ? 520 : 360,
+          height: MediaQuery.sizeOf(context).width >= 900
+              ? (_canvasExpanded ? 680 : 500)
+              : (_canvasExpanded ? 520 : 360),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final size = Size(constraints.maxWidth, constraints.maxHeight);
@@ -3215,18 +3226,54 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                   ),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    GestureDetector(
-                      onTapUp: (d) =>
-                          _onCanvasTapUp(d, placedGeoms, underlayGeoms, tf),
-                      onScaleStart: (d) =>
-                          _onScaleStart(d, placedGeoms, underlayGeoms, tf),
-                      onScaleUpdate: (d) =>
-                          _onScaleUpdate(d, placedGeoms, underlayGeoms),
-                      onScaleEnd: (_) => _onScaleEnd(),
-                      child: CustomPaint(
+                child: CallbackShortcuts(
+                  bindings: <ShortcutActivator, VoidCallback>{
+                    const SingleActivator(LogicalKeyboardKey.keyZ,
+                        control: true): () {
+                      if (_undoStack.isNotEmpty && !widget.isClosed) {
+                        _undoLastAction();
+                      }
+                    },
+                  },
+                  child: Focus(
+                    focusNode: _canvasFocusNode,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Listener(
+                          onPointerSignal: (event) {
+                            if (event is PointerScrollEvent &&
+                                size.width > 0 &&
+                                size.height > 0) {
+                              GestureBinding.instance.pointerSignalResolver
+                                  .register(event, (e) {
+                                final scroll = e as PointerScrollEvent;
+                                final factor =
+                                    scroll.scrollDelta.dy < 0 ? 1.14 : 0.88;
+                                final nextZoom =
+                                    (_zoom * factor).clamp(0.3, 8.0).toDouble();
+                                setState(() {
+                                  final center =
+                                      Offset(size.width / 2, size.height / 2);
+                                  final focalFromCenter =
+                                      scroll.localPosition - center;
+                                  final ratio = nextZoom / _zoom;
+                                  _panOffset = focalFromCenter -
+                                      (focalFromCenter - _panOffset) * ratio;
+                                  _zoom = nextZoom;
+                                });
+                              });
+                            }
+                          },
+                          child: GestureDetector(
+                            onTapUp: (d) =>
+                                _onCanvasTapUp(d, placedGeoms, underlayGeoms, tf),
+                            onScaleStart: (d) =>
+                                _onScaleStart(d, placedGeoms, underlayGeoms, tf),
+                            onScaleUpdate: (d) =>
+                                _onScaleUpdate(d, placedGeoms, underlayGeoms),
+                            onScaleEnd: (_) => _onScaleEnd(),
+                            child: CustomPaint(
                         painter: _FloorPlanPainter(
                           activeGeoms: placedGeoms,
                           underlayGeoms: underlayGeoms,
@@ -3255,6 +3302,7 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         ),
                         child: const SizedBox.expand(),
                       ),
+                    ),
                     ),
                     if (placedGeoms.isEmpty &&
                         underlayGeoms.isEmpty &&
@@ -3437,6 +3485,8 @@ class _FloorPlanAssemblyPaneState extends State<FloorPlanAssemblyPane> {
                         ),
                       ),
                   ],
+                ),
+                  ),
                 ),
               );
             },

@@ -9,6 +9,7 @@ import '../services/export_service.dart';
 import '../services/external_triangulation.dart';
 import '../services/internal_geometry.dart';
 import '../services/plan_resolver.dart';
+import '../services/platform_capabilities.dart';
 import 'camera_crosshair_modal.dart';
 import 'crosshair_editor_modal.dart';
 import 'disto_model_toggle.dart';
@@ -166,8 +167,16 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
   Future<void> _doExport(String format) async {
     setState(() => _isExporting = true);
     try {
-      await shareExportFormat(
+      final res = await shareExportFormat(
           widget.activeProject, widget.projectPoints, format);
+      if (res.delivered &&
+          res.savedPath != null &&
+          isDesktopPlatform &&
+          mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('File salvato: ${res.savedPath}')),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -346,7 +355,11 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
               File(totalImgPath!).existsSync();
 
           Future<void> pickTotalPhoto(ImageSource src) async {
-            final picked = await _picker.pickImage(source: src, imageQuality: 88);
+            final picked = await pickSurveyImage(
+              _picker,
+              preferredSource: src,
+              imageQuality: 88,
+            );
             if (picked == null || !ctx.mounted) return;
             setLocal(() {
               totalImgPath = picked.path;
@@ -609,11 +622,13 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       totalScreenImgPath: totalImgPath,
       clearTotalScreenImgPath: totalImgPath == null,
     );
-    totalCtrl.dispose();
-    thickCtrl.dispose();
-    thickEndCtrl.dispose();
-    tolCtrl.dispose();
-    notesCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      totalCtrl.dispose();
+      thickCtrl.dispose();
+      thickEndCtrl.dispose();
+      tolCtrl.dispose();
+      notesCtrl.dispose();
+    });
 
     if (!mounted) return;
     if (action == 'OPEN_CAPTURE') {
@@ -896,11 +911,13 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       hingeSide: hingeSide,
       swingSide: swingSide,
     );
-    labelCtrl.dispose();
-    offsetCtrl.dispose();
-    widthCtrl.dispose();
-    heightCtrl.dispose();
-    sillCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      labelCtrl.dispose();
+      offsetCtrl.dispose();
+      widthCtrl.dispose();
+      heightCtrl.dispose();
+      sillCtrl.dispose();
+    });
 
     if (!mounted) return;
     if (action == 'DELETE') {
@@ -950,7 +967,11 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
               File(imgPath!).existsSync();
 
           Future<void> pickPhoto(ImageSource src) async {
-            final picked = await _picker.pickImage(source: src, imageQuality: 88);
+            final picked = await pickSurveyImage(
+              _picker,
+              preferredSource: src,
+              imageQuality: 88,
+            );
             if (picked == null || !ctx.mounted) return;
             setLocal(() {
               imgPath = picked.path;
@@ -1122,8 +1143,10 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       clearScreenImgPath: imgPath == null,
       timestampMillis: DateTime.now().millisecondsSinceEpoch,
     );
-    lenCtrl.dispose();
-    notesCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      lenCtrl.dispose();
+      notesCtrl.dispose();
+    });
 
     if (!mounted) return;
     if (action == 'DELETE') {
@@ -1278,9 +1301,11 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
         : labelCtrl.text.trim();
     final nextThick = sanitizeDistoMeasureInput(thickCtrl.text);
     final nextNotes = notesCtrl.text.trim();
-    labelCtrl.dispose();
-    thickCtrl.dispose();
-    notesCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      labelCtrl.dispose();
+      thickCtrl.dispose();
+      notesCtrl.dispose();
+    });
 
     if (!mounted) return;
     if (action == 'DELETE' && existing != null) {
@@ -1353,7 +1378,7 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       ),
     );
     final nextOv = labelCtrl.text.trim();
-    labelCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), labelCtrl.dispose);
     if (!mounted) return;
     if (action == 'DELETE') {
       widget.onChangeInternalData?.call(
@@ -1497,7 +1522,11 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
             ..sort();
 
           Future<void> pickScreen(ImageSource src) async {
-            final picked = await _picker.pickImage(source: src, imageQuality: 88);
+            final picked = await pickSurveyImage(
+              _picker,
+              preferredSource: src,
+              imageQuality: 88,
+            );
             if (picked == null || !ctx.mounted) return;
             setLocal(() {
               screenImgPath = picked.path;
@@ -1550,8 +1579,9 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
           }
 
           Future<void> pickRefFromGallery({required bool isDa}) async {
-            final picked = await _picker.pickImage(
-              source: ImageSource.gallery,
+            final picked = await pickSurveyImage(
+              _picker,
+              preferredSource: ImageSource.gallery,
               imageQuality: 90,
             );
             if (picked == null || !ctx.mounted) return;
@@ -2117,10 +2147,12 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
       clearRefARawPath: refARawPath == null,
       refAParams: refAParams,
     );
-    measureCtrl.dispose();
-    fromCtrl.dispose();
-    toCtrl.dispose();
-    notesCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      measureCtrl.dispose();
+      fromCtrl.dispose();
+      toCtrl.dispose();
+      notesCtrl.dispose();
+    });
 
     if (!mounted) return;
     if (action == 'OPEN_CAPTURE') {
@@ -2279,6 +2311,14 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                       icon: const Icon(Icons.folder_zip_outlined, size: 17),
                       label: Text(
                           isInterno ? 'ZIP + Schemi/Foto' : 'ZIP + Foto/Plan'),
+                    ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF7C3AED)),
+                      onPressed:
+                          _isExporting ? null : () => _doExport('PROJECTZIP'),
+                      icon: const Icon(Icons.sync_alt, size: 17),
+                      label: const Text('Progetto PC/Tablet (.zip)'),
                     ),
                     if (widget.onClearAll != null)
                       OutlinedButton.icon(

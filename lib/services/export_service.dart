@@ -2,14 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import '../models/survey_models.dart';
 import 'crosshair_renderer.dart';
 import 'dxf_exporter.dart';
 import 'external_triangulation.dart';
 import 'internal_geometry.dart';
 import 'plan_resolver.dart';
+import 'platform_capabilities.dart';
+import 'project_package_service.dart';
 import 'xlsx_writer.dart';
 
 String sanitizeFileName(String raw) {
@@ -38,22 +38,20 @@ Future<Uint8List?> _tryReadFileBytes(String? path) async {
   }
 }
 
-Future<void> shareBuildingDxf(SurveyProject project) async {
+Future<ExportDeliveryResult> shareBuildingDxf(SurveyProject project) async {
   final data = project.internalData ?? createDefaultInternalData();
   final content = buildBuildingDxfString(data);
-  final dir = await getTemporaryDirectory();
   final base = sanitizeFileName(project.projectTitle);
-  final file = File('${dir.path}/${base}_planimetria.dxf');
-  await file.writeAsString(content, flush: true);
-  await SharePlus.instance.share(
-    ShareParams(
-      files: [XFile(file.path)],
-      text: 'Planimetria DXF - ${project.projectTitle}',
-    ),
+  return saveOrShareExportBytes(
+    fileName: '${base}_planimetria.dxf',
+    bytes: Uint8List.fromList(utf8.encode(content)),
+    shareText: 'Planimetria DXF - ${project.projectTitle}',
+    mimeType: 'application/dxf',
+    extensions: const ['dxf'],
   );
 }
 
-Future<void> shareExternalTriangulationDxf(
+Future<ExportDeliveryResult> shareExternalTriangulationDxf(
   SurveyProject project,
   List<SurveyPoint> points,
 ) async {
@@ -66,15 +64,13 @@ Future<void> shareExternalTriangulationDxf(
     tri,
     project.projectTitle,
   );
-  final dir = await getTemporaryDirectory();
   final base = sanitizeFileName(project.projectTitle);
-  final file = File('${dir.path}/${base}_triangolazione.dxf');
-  await file.writeAsString(content, flush: true);
-  await SharePlus.instance.share(
-    ShareParams(
-      files: [XFile(file.path)],
-      text: 'Triangolazione DXF - ${project.projectTitle}',
-    ),
+  return saveOrShareExportBytes(
+    fileName: '${base}_triangolazione.dxf',
+    bytes: Uint8List.fromList(utf8.encode(content)),
+    shareText: 'Triangolazione DXF - ${project.projectTitle}',
+    mimeType: 'application/dxf',
+    extensions: const ['dxf'],
   );
 }
 
@@ -958,55 +954,70 @@ Future<Uint8List> buildProjectXlsxBytes(
   return buildXlsxWorkbookBytes(sheets);
 }
 
-Future<void> shareExportFormat(
+Future<ExportDeliveryResult> shareExportFormat(
   SurveyProject project,
   List<SurveyPoint> points,
   String format,
 ) async {
-  final dir = await getTemporaryDirectory();
   final base = sanitizeFileName(project.projectTitle);
   final fmt = format.toUpperCase();
 
+  if (fmt == 'PROJECTZIP' || fmt == 'PROJECT_ZIP') {
+    return exportEditableProjectPackage(project, points);
+  }
   if (fmt == 'DXF') {
     if (project.surveyMode == SurveyMode.internoPlanimetrico) {
-      await shareBuildingDxf(project);
+      return shareBuildingDxf(project);
     } else {
-      await shareExternalTriangulationDxf(project, points);
+      return shareExternalTriangulationDxf(project, points);
     }
-    return;
   }
   if (fmt == 'XLSX') {
     final bytes = await buildProjectXlsxBytes(project, points);
-    final file = File('${dir.path}/$base.xlsx');
-    await file.writeAsBytes(bytes, flush: true);
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], text: 'Export Excel $base'),
+    return saveOrShareExportBytes(
+      fileName: '$base.xlsx',
+      bytes: bytes,
+      shareText: 'Export Excel $base',
+      mimeType:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      extensions: const ['xlsx'],
     );
-    return;
   }
   if (fmt == 'JSON') {
-    final file = File('${dir.path}/$base.json');
-    await file.writeAsString(buildProjectJsonString(project, points));
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], text: 'Export JSON $base'),
+    final bytes = Uint8List.fromList(
+      utf8.encode(buildProjectJsonString(project, points)),
     );
-    return;
+    return saveOrShareExportBytes(
+      fileName: '$base.json',
+      bytes: bytes,
+      shareText: 'Export JSON $base',
+      mimeType: 'application/json',
+      extensions: const ['json'],
+    );
   }
   if (fmt == 'CSV') {
-    final file = File('${dir.path}/$base.csv');
-    await file.writeAsString(buildProjectCsvString(project, points));
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], text: 'Export CSV $base'),
+    final bytes = Uint8List.fromList(
+      utf8.encode(buildProjectCsvString(project, points)),
     );
-    return;
+    return saveOrShareExportBytes(
+      fileName: '$base.csv',
+      bytes: bytes,
+      shareText: 'Export CSV $base',
+      mimeType: 'text/csv',
+      extensions: const ['csv'],
+    );
   }
   if (fmt == 'PYTHON') {
-    final file = File('${dir.path}/${base}_analisi.py');
-    await file.writeAsString(buildPythonScriptString(project, points));
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], text: 'Script Python $base'),
+    final bytes = Uint8List.fromList(
+      utf8.encode(buildPythonScriptString(project, points)),
     );
-    return;
+    return saveOrShareExportBytes(
+      fileName: '${base}_analisi.py',
+      bytes: bytes,
+      shareText: 'Script Python $base',
+      mimeType: 'text/x-python',
+      extensions: const ['py'],
+    );
   }
 
   // ZIP complete bundle
@@ -1169,12 +1180,11 @@ Future<void> shareExportFormat(
   }
 
   final zipData = ZipEncoder().encode(archive);
-  final file = File('${dir.path}/${base}_pacchetto_completo.zip');
-  await file.writeAsBytes(zipData, flush: true);
-  await SharePlus.instance.share(
-    ShareParams(
-      files: [XFile(file.path)],
-      text: 'Pacchetto ZIP completo $base',
-    ),
+  return saveOrShareExportBytes(
+    fileName: '${base}_pacchetto_completo.zip',
+    bytes: Uint8List.fromList(zipData),
+    shareText: 'Pacchetto ZIP completo $base',
+    mimeType: 'application/zip',
+    extensions: const ['zip'],
   );
 }

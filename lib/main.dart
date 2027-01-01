@@ -4,6 +4,8 @@ import 'package:image_picker/image_picker.dart';
 import 'models/survey_models.dart';
 import 'services/export_service.dart';
 import 'services/internal_geometry.dart';
+import 'services/platform_capabilities.dart';
+import 'services/project_package_service.dart';
 import 'services/storage_service.dart';
 import 'widgets/account_settings_view.dart';
 import 'widgets/external_triangulation_pane.dart';
@@ -143,7 +145,11 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
         (_photoSource == PhotoSource.gallery
             ? ImageSource.gallery
             : ImageSource.camera);
-    final picked = await _picker.pickImage(source: src, imageQuality: 88);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 88,
+    );
     if (picked == null || !mounted) return null;
 
     _updateProject(project.withPlanPath(planNumber, picked.path));
@@ -320,6 +326,55 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
     _storage.saveActiveProjectId(_activeProjectId);
   }
 
+  Future<bool> _importProjectPackage(BuildContext scaffoldCtx) async {
+    final res = await importEditableProjectPackage();
+    if (res.cancelled) return false;
+    if (!res.ok || res.project == null) {
+      if (scaffoldCtx.mounted) {
+        ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
+          SnackBar(
+            content: Text(
+              res.errorMessage ?? 'Impossibile importare il pacchetto progetto.',
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+
+    final importedProj = res.project!;
+    final importedPts = res.points;
+    if (!mounted) return false;
+
+    setState(() {
+      _projects = [importedProj, ..._projects];
+      _points = [..._points, ...importedPts];
+      _activeProjectId = importedProj.id;
+      _editingPointId = null;
+      _tab = _NavDestination.capture;
+    });
+    _storage.saveProjects(_projects);
+    _storage.savePoints(_points);
+    _storage.saveActiveProjectId(importedProj.id);
+
+    if (scaffoldCtx.mounted) {
+      final title = importedProj.projectTitle.trim().isEmpty
+          ? 'Progetto importato'
+          : importedProj.projectTitle.trim();
+      final missingNote = res.missingMediaCount > 0
+          ? ' (${res.missingMediaCount} file mancanti)'
+          : '';
+      ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Progetto "$title" importato con ${res.importedMediaCount} immagini$missingNote.',
+          ),
+        ),
+      );
+    }
+    return true;
+  }
+
   Future<void> _openProjectsManager(BuildContext scaffoldCtx) async {
     final counts = <String, int>{};
     for (final pt in _points) {
@@ -337,7 +392,15 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
         );
         final pts = _points.where((pt) => pt.projectId == proj.id).toList();
         try {
-          await shareExportFormat(proj, pts, format.name);
+          final res = await shareExportFormat(proj, pts, format.name);
+          if (res.delivered &&
+              res.savedPath != null &&
+              isDesktopPlatform &&
+              scaffoldCtx.mounted) {
+            ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
+              SnackBar(content: Text('File salvato: ${res.savedPath}')),
+            );
+          }
         } catch (e) {
           if (scaffoldCtx.mounted) {
             ScaffoldMessenger.of(scaffoldCtx).showSnackBar(
@@ -352,6 +415,7 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
         scaffoldCtx: scaffoldCtx,
       ),
       onCreateNewProject: () => _createNewProject(scaffoldCtx),
+      onImportProjectPackage: () => _importProjectPackage(scaffoldCtx),
       onDeleteProject: _deleteProject,
     );
   }
@@ -461,7 +525,12 @@ class _RilievoDistoAppState extends State<RilievoDistoApp> {
                     top: false,
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 640),
+                        constraints: BoxConstraints(
+                          maxWidth:
+                              MediaQuery.sizeOf(context).width >= 1000
+                                  ? 1140
+                                  : 680,
+                        ),
                         child: ListView(
                           padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
                           children: [

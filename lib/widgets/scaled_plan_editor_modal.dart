@@ -781,9 +781,11 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     final nextStart = thickStartCtrl.text.trim().replaceAll(',', '.');
     final nextEnd = thickEndCtrl.text.trim().replaceAll(',', '.');
     final nextLen = sanitizeDistoMeasureInput(lenCtrl.text);
-    thickStartCtrl.dispose();
-    thickEndCtrl.dispose();
-    lenCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      thickStartCtrl.dispose();
+      thickEndCtrl.dispose();
+      lenCtrl.dispose();
+    });
     if (ok == true && mounted) {
       final walls = [..._room.walls];
       var updated = walls[wallIdx];

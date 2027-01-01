@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/survey_models.dart';
+import '../services/platform_capabilities.dart';
 
 class AccountSettingsView extends StatelessWidget {
   final bool isDarkTheme;
@@ -284,7 +285,7 @@ class AccountSettingsView extends StatelessWidget {
                   mono: true,
                 ),
                 Divider(height: 1, color: borderCol.withAlpha(70)),
-                const _InfoRow(label: 'Piattaforma', value: 'Android Flutter'),
+                _InfoRow(label: 'Piattaforma', value: platformDisplayLabel),
                 Divider(height: 1, color: borderCol.withAlpha(70)),
                 _InfoRow(
                   label: surveyMode == SurveyMode.internoPlanimetrico

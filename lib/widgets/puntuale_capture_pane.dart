@@ -6,6 +6,7 @@ import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/plan_resolver.dart';
+import '../services/platform_capabilities.dart';
 import 'camera_crosshair_modal.dart';
 import 'crosshair_editor_modal.dart';
 import 'disto_model_toggle.dart';
@@ -354,8 +355,9 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
   }
 
   Future<void> _pickScreenPhoto({ImageSource? sourceOverride}) async {
-    final picked = await _picker.pickImage(
-      source: sourceOverride ?? _pickerSource,
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: sourceOverride ?? _pickerSource,
       imageQuality: 88,
     );
     if (picked != null && mounted) {
@@ -446,7 +448,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (helperAction == 'OCR' && _screenImgPath != null && mounted) {
       await _runOcrOnImage(_screenImgPath!);
       return;
@@ -509,8 +511,11 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
   }
 
   Future<void> _pickRefFromGallery({required bool isDa}) async {
-    final picked =
-        await _picker.pickImage(source: ImageSource.gallery, imageQuality: 90);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: ImageSource.gallery,
+      imageQuality: 90,
+    );
     if (picked == null || !mounted) return;
     setState(() {
       if (isDa) {
@@ -665,7 +670,7 @@ class _PuntualeCapturePaneState extends State<PuntualeCapturePane> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (saved == null || !mounted) return;
     widget.onRenamePlan(planIndex, saved);
   }

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
@@ -281,6 +282,17 @@ class _SurveyHeaderState extends State<SurveyHeader> {
   }
 
   Future<void> _captureGps() async {
+    if (!kIsWeb && Platform.isLinux) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'GPS non disponibile su Linux desktop: inserisci le coordinate a mano.'),
+          ),
+        );
+      }
+      return;
+    }
     setState(() => _isCapturingGps = true);
     try {
       LocationPermission perm = await Geolocator.checkPermission();

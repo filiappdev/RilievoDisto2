@@ -11,6 +11,7 @@ Future<void> showProjectsManagerModal(
   required void Function(String projectId, {bool unlockIfClosed})
       onSelectProject,
   required VoidCallback onCreateNewProject,
+  Future<bool> Function()? onImportProjectPackage,
   required ValueChanged<String> onDeleteProject,
 }) {
   return showDialog<void>(
@@ -22,6 +23,7 @@ Future<void> showProjectsManagerModal(
       onExportProject: onExportProject,
       onSelectProject: onSelectProject,
       onCreateNewProject: onCreateNewProject,
+      onImportProjectPackage: onImportProjectPackage,
       onDeleteProject: onDeleteProject,
     ),
   );
@@ -35,6 +37,7 @@ class ProjectsManagerModal extends StatefulWidget {
       onExportProject;
   final void Function(String projectId, {bool unlockIfClosed}) onSelectProject;
   final VoidCallback onCreateNewProject;
+  final Future<bool> Function()? onImportProjectPackage;
   final ValueChanged<String> onDeleteProject;
 
   const ProjectsManagerModal({
@@ -45,6 +48,7 @@ class ProjectsManagerModal extends StatefulWidget {
     required this.onExportProject,
     required this.onSelectProject,
     required this.onCreateNewProject,
+    this.onImportProjectPackage,
     required this.onDeleteProject,
   });
 
@@ -154,7 +158,11 @@ class _ProjectsManagerModalState extends State<ProjectsManagerModal> {
                   final title = proj.projectTitle.trim().isNotEmpty
                       ? proj.projectTitle.trim()
                       : 'Progetto senza nome';
-                  final hasAnyPlan = proj.activePlans.isNotEmpty;
+                  final hasFloorBg = proj.internalData?.floors.any(
+                          (f) => f.backgroundImagePath != null &&
+                              f.backgroundImagePath!.isNotEmpty) ??
+                      false;
+                  final hasAnyPlan = proj.activePlans.isNotEmpty || hasFloorBg;
                   final canDownload = isInterno
                       ? (roomsCount > 0 || hasAnyPlan)
                       : (ptsCount > 0 || hasAnyPlan);
@@ -443,6 +451,14 @@ class _ProjectsManagerModalState extends State<ProjectsManagerModal> {
                                     onTap: () => _triggerExport(
                                         proj.id, ExportFormat.zip),
                                   ),
+                                  _ArchiveExportChip(
+                                    label: 'Progetto PC/Tablet (.zip)',
+                                    icon: Icons.sync_alt,
+                                    color: const Color(0xFF7C3AED),
+                                    enabled: !_isExporting,
+                                    onTap: () => _triggerExport(
+                                        proj.id, ExportFormat.projectZip),
+                                  ),
                                 ],
                               ),
                             ],
@@ -504,24 +520,67 @@ class _ProjectsManagerModalState extends State<ProjectsManagerModal> {
                   top: BorderSide(color: borderCol.withAlpha(90)),
                 ),
               ),
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF6E8B6B),
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.fromHeight(44),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+              child: Row(
+                children: [
+                  if (widget.onImportProjectPackage != null) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF7C3AED),
+                          side: const BorderSide(color: Color(0xFF7C3AED)),
+                          minimumSize: const Size.fromHeight(44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: _isExporting
+                            ? null
+                            : () async {
+                                final nav = Navigator.of(context);
+                                setState(() => _isExporting = true);
+                                try {
+                                  final imported =
+                                      await widget.onImportProjectPackage!();
+                                  if (imported && mounted) {
+                                    nav.pop();
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _isExporting = false);
+                                  }
+                                }
+                              },
+                        icon: const Icon(Icons.file_open_outlined, size: 18),
+                        label: const Text(
+                          'Importa (.zip)',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF6E8B6B),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(44),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () {
+                        widget.onCreateNewProject();
+                        Navigator.of(context).pop();
+                      },
+                      icon: const Icon(Icons.add_circle_outline, size: 18),
+                      label: const Text(
+                        'Nuovo Progetto',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
                   ),
-                ),
-                onPressed: () {
-                  widget.onCreateNewProject();
-                  Navigator.of(context).pop();
-                },
-                icon: const Icon(Icons.add_circle_outline, size: 18),
-                label: const Text(
-                  'Crea Nuovo Progetto',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
+                ],
               ),
             ),
           ],

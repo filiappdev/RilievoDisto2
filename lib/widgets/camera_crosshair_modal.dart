@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
+import '../services/platform_capabilities.dart';
 import 'crosshair_editor_modal.dart';
 
 class CameraCrosshairResult {
@@ -134,12 +135,12 @@ class _CameraCrosshairModalState extends State<CameraCrosshairModal>
   }
 
   Future<void> _initCamera() async {
-    if (kIsWeb) {
+    if (!supportsLiveCamera) {
       if (mounted) {
         setState(() {
           _isInitializing = false;
           _errorMsg =
-              'Anteprima fotocamera con reticolo dal vivo disponibile su app Android/iOS.';
+              'Anteprima fotocamera dal vivo disponibile su app Android/iOS. Su PC puoi importare una foto da disco e posizionare il pin.';
         });
       }
       return;
@@ -317,8 +318,9 @@ class _CameraCrosshairModalState extends State<CameraCrosshairModal>
   }
 
   Future<void> _fallbackSystemCamera() async {
-    final picked = await _fallbackPicker.pickImage(
-      source: ImageSource.camera,
+    final picked = await pickSurveyImage(
+      _fallbackPicker,
+      preferredSource: ImageSource.camera,
       imageQuality: 90,
     );
     if (picked == null || !mounted) return;
@@ -366,8 +368,9 @@ class _CameraCrosshairModalState extends State<CameraCrosshairModal>
   }
 
   Future<void> _pickGalleryDeferred() async {
-    final picked = await _fallbackPicker.pickImage(
-      source: ImageSource.gallery,
+    final picked = await pickSurveyImage(
+      _fallbackPicker,
+      preferredSource: ImageSource.gallery,
       imageQuality: 90,
     );
     if (picked == null || !mounted) return;

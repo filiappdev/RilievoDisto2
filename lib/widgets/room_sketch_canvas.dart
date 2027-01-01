@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
@@ -845,14 +846,32 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                 ),
               ),
               clipBehavior: Clip.antiAlias,
-              child: GestureDetector(
-                onTapDown: (d) => _handleTapDown(d, size),
-                onDoubleTap:
-                    isPhotoMode && hasPhoto ? () => _onDoubleTapPhoto(size) : null,
-                onScaleStart: (d) => _onScaleStart(d, size),
-                onScaleUpdate: (d) => _onScaleUpdate(d, size),
-                onScaleEnd: (d) => _onScaleEnd(d, size),
-                child: Stack(
+              child: Listener(
+                onPointerSignal: (event) {
+                  if (event is PointerScrollEvent &&
+                      isPhotoMode &&
+                      hasPhoto &&
+                      !_photoLocked &&
+                      !widget.isClosed) {
+                    GestureBinding.instance.pointerSignalResolver.register(
+                      event,
+                      (e) {
+                        final scroll = e as PointerScrollEvent;
+                        final factor = scroll.scrollDelta.dy < 0 ? 1.15 : 0.87;
+                        _commitTransform(zoom: _liveZoom * factor);
+                      },
+                    );
+                  }
+                },
+                child: GestureDetector(
+                  onTapDown: (d) => _handleTapDown(d, size),
+                  onDoubleTap: isPhotoMode && hasPhoto
+                      ? () => _onDoubleTapPhoto(size)
+                      : null,
+                  onScaleStart: (d) => _onScaleStart(d, size),
+                  onScaleUpdate: (d) => _onScaleUpdate(d, size),
+                  onScaleEnd: (d) => _onScaleEnd(d, size),
+                  child: Stack(
                   fit: StackFit.expand,
                   children: [
                     if (isPhotoMode && hasPhoto)
@@ -996,6 +1015,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
                     ),
                   ],
                 ),
+              ),
               ),
             );
           },

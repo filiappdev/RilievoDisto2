@@ -62,7 +62,7 @@ enum StairShape {
   }
 }
 
-enum ExportFormat { xlsx, csv, json, python, zip, dxf }
+enum ExportFormat { xlsx, csv, json, python, zip, dxf, projectZip }
 
 class CrosshairParams {
   final double xPct;

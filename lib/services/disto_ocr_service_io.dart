@@ -46,6 +46,7 @@ class DistoOcrService {
   }
 
   Future<void> warmUp() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
     _ensureRecognizer();
   }
 
@@ -61,6 +62,16 @@ class DistoOcrService {
     String imagePath, {
     DistoModel model = DistoModel.d5,
   }) async {
+    if (!Platform.isAndroid && !Platform.isIOS) {
+      return const DistoOcrResult(
+        measure: null,
+        confidence: 0,
+        highConfidence: false,
+        usedFallbackCrop: false,
+        elapsedMs: 0,
+        unsupportedPlatform: true,
+      );
+    }
     final sw = Stopwatch()..start();
     final file = File(imagePath);
     if (!await file.exists()) {

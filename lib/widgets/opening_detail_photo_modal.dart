@@ -7,6 +7,7 @@ import '../models/survey_models.dart';
 import '../services/crosshair_renderer.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
+import '../services/platform_capabilities.dart';
 
 class OpeningDetailPhotoModal extends StatefulWidget {
   final WallOpening opening;
@@ -120,7 +121,11 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
 
   Future<void> _pickPhoto(ImageSource src) async {
     if (widget.isClosed) return;
-    final picked = await _picker.pickImage(source: src, imageQuality: 90);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 90,
+    );
     if (picked == null || !mounted) return;
     setState(() {
       _photoPath = picked.path;
@@ -161,7 +166,11 @@ class _OpeningDetailPhotoModalState extends State<OpeningDetailPhotoModal> {
       ),
     );
     if (src == null) return null;
-    final picked = await _picker.pickImage(source: src, imageQuality: 90);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 90,
+    );
     if (picked == null) return null;
     final res = await DistoOcrService.instance.readMeasure(
       picked.path,

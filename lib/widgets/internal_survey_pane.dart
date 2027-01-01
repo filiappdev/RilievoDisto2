@@ -5,6 +5,7 @@ import '../models/survey_models.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
 import '../services/plan_edge_detector.dart';
+import '../services/platform_capabilities.dart';
 import 'disto_model_toggle.dart';
 import 'photo_preview_modal.dart';
 import 'room_sketch_canvas.dart';
@@ -222,7 +223,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
     }
 
-    final picked = await _picker.pickImage(source: src, imageQuality: 90);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 90,
+    );
     if (picked == null || !mounted) return;
     _updateRoom(
       room.copyWith(
@@ -373,7 +378,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
     }
 
-    final picked = await _picker.pickImage(source: src, imageQuality: 88);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 88,
+    );
     if (picked == null || !mounted) return;
     final latestRoom = _findLatestRoom(room.id) ?? room;
     final nextWalls = latestRoom.walls
@@ -604,7 +613,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
     }
 
-    final picked = await _picker.pickImage(source: src, imageQuality: 88);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 88,
+    );
     if (picked == null || !mounted) return;
     final latestRoom = _findLatestRoom(room.id) ?? room;
     final nextWalls = latestRoom.walls.map((w) {
@@ -757,7 +770,11 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       src = action == 'GALLERY' ? ImageSource.gallery : ImageSource.camera;
     }
 
-    final picked = await _picker.pickImage(source: src, imageQuality: 88);
+    final picked = await pickSurveyImage(
+      _picker,
+      preferredSource: src,
+      imageQuality: 88,
+    );
     if (picked == null || !mounted) return;
     final nextDiags = room.diagonals
         .map((d) =>

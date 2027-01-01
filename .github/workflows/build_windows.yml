@@ -1,0 +1,93 @@
+name: Build Windows 10 Desktop (.exe)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Windows runner & configure app title/icon
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows .
+
+          @'
+          from pathlib import Path
+
+          main_cpp = Path('windows/runner/main.cpp')
+          if main_cpp.exists():
+              txt = main_cpp.read_text(encoding='utf-8')
+              txt = txt.replace('L"rilievo_disto"', 'L"Rilievo Disto"')
+              txt = txt.replace('Win32Window::Size size(1280, 720);', 'Win32Window::Size size(1360, 860);')
+              main_cpp.write_text(txt, encoding='utf-8')
+
+          rc = Path('windows/runner/Runner.rc')
+          if rc.exists():
+              rtxt = rc.read_text(encoding='utf-8', errors='ignore')
+              rtxt = rtxt.replace('"rilievo_disto"', '"Rilievo Disto"')
+              rc.write_text(rtxt, encoding='utf-8')
+          '@ | python -
+
+          python -m pip install --quiet pillow
+          @'
+          from pathlib import Path
+          from PIL import Image
+
+          src = Path('assets/app_icon.png')
+          dst = Path('windows/runner/resources/app_icon.ico')
+          if src.is_file() and dst.parent.is_dir():
+              img = Image.open(src).convert('RGBA')
+              img.save(dst, format='ICO', sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+              print('Generated Windows app_icon.ico from assets/app_icon.png')
+          '@ | python -
+
+      - name: Install dependencies, analyze & test
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+      - name: Build Windows Release (.exe)
+        shell: pwsh
+        run: |
+          flutter build windows --release
+
+      - name: Package Windows 10 portable ZIP
+        shell: pwsh
+        run: |
+          $releaseDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "build/windows/runner/Release"
+          }
+          if (-not (Test-Path $releaseDir)) {
+            throw "Release output directory not found."
+          }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath "dist/RilievoDisto-Windows10-x64.zip" -Force
+
+      - name: Upload Windows 10 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rilievo-disto-windows10-x64
+          path: dist/RilievoDisto-Windows10-x64.zip
