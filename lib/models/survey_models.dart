@@ -807,25 +807,37 @@ class RoomSketchVertex {
   final String label;
   final double xPct;
   final double yPct;
+  final double? imgU;
+  final double? imgV;
 
   const RoomSketchVertex({
     required this.id,
     required this.label,
     required this.xPct,
     required this.yPct,
+    this.imgU,
+    this.imgV,
   });
+
+  bool get hasImgCoords =>
+      imgU != null && imgV != null && imgU!.isFinite && imgV!.isFinite;
 
   RoomSketchVertex copyWith({
     String? id,
     String? label,
     double? xPct,
     double? yPct,
+    double? imgU,
+    double? imgV,
+    bool clearImgCoords = false,
   }) {
     return RoomSketchVertex(
       id: id ?? this.id,
       label: label ?? this.label,
       xPct: xPct ?? this.xPct,
       yPct: yPct ?? this.yPct,
+      imgU: clearImgCoords ? null : (imgU ?? this.imgU),
+      imgV: clearImgCoords ? null : (imgV ?? this.imgV),
     );
   }
 
@@ -834,6 +846,8 @@ class RoomSketchVertex {
         'label': label,
         'xPct': xPct,
         'yPct': yPct,
+        if (imgU != null) 'imgU': imgU,
+        if (imgV != null) 'imgV': imgV,
       };
 
   factory RoomSketchVertex.fromJson(Map<String, dynamic> json) {
@@ -842,6 +856,8 @@ class RoomSketchVertex {
       label: json['label'] as String? ?? 'A',
       xPct: (json['xPct'] as num?)?.toDouble() ?? 50.0,
       yPct: (json['yPct'] as num?)?.toDouble() ?? 50.0,
+      imgU: (json['imgU'] as num?)?.toDouble(),
+      imgV: (json['imgV'] as num?)?.toDouble(),
     );
   }
 }
@@ -1077,6 +1093,7 @@ class InternalRoom {
   final List<InternalWall> walls;
   final List<RoomDiagonal> diagonals;
   final List<RoomSketchVertex> sketchVertices;
+  final double? sketchAspectRatio;
   final String sketchMode; // 'DRAW' | 'PHOTO'
   final String? sketchPhotoPath;
   final double photoZoom;
@@ -1102,6 +1119,7 @@ class InternalRoom {
     required this.walls,
     required this.diagonals,
     required this.sketchVertices,
+    this.sketchAspectRatio,
     this.sketchMode = 'DRAW',
     this.sketchPhotoPath,
     this.photoZoom = 1.0,
@@ -1128,6 +1146,7 @@ class InternalRoom {
     List<InternalWall>? walls,
     List<RoomDiagonal>? diagonals,
     List<RoomSketchVertex>? sketchVertices,
+    double? sketchAspectRatio,
     String? sketchMode,
     String? sketchPhotoPath,
     bool clearSketchPhotoPath = false,
@@ -1155,6 +1174,7 @@ class InternalRoom {
       walls: walls ?? this.walls,
       diagonals: diagonals ?? this.diagonals,
       sketchVertices: sketchVertices ?? this.sketchVertices,
+      sketchAspectRatio: sketchAspectRatio ?? this.sketchAspectRatio,
       sketchMode: sketchMode ?? this.sketchMode,
       sketchPhotoPath:
           clearSketchPhotoPath ? null : (sketchPhotoPath ?? this.sketchPhotoPath),
@@ -1185,6 +1205,7 @@ class InternalRoom {
         'walls': walls.map((w) => w.toJson()).toList(),
         'diagonals': diagonals.map((d) => d.toJson()).toList(),
         'sketchVertices': sketchVertices.map((v) => v.toJson()).toList(),
+        if (sketchAspectRatio != null) 'sketchAspectRatio': sketchAspectRatio,
         'sketchMode': sketchMode,
         'sketchPhotoPath': sketchPhotoPath,
         'photoZoom': photoZoom,
@@ -1219,6 +1240,7 @@ class InternalRoom {
           .map((e) =>
               RoomSketchVertex.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
+      sketchAspectRatio: (json['sketchAspectRatio'] as num?)?.toDouble(),
       sketchMode: json['sketchMode'] as String? ?? 'DRAW',
       sketchPhotoPath: json['sketchPhotoPath'] as String?,
       photoZoom: (json['photoZoom'] as num?)?.toDouble() ?? 1.0,

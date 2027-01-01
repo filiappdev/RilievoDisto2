@@ -316,11 +316,13 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
   }
 
   Future<void> _openRoomCadEditor(InternalRoom room) async {
+    final rooms = widget.activeProject.internalData?.rooms ?? const <InternalRoom>[];
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => ScaledPlanEditorModal(
           room: room,
+          allRooms: rooms,
           isClosed: widget.activeProject.status == ProjectStatus.closed,
           distoModel: widget.activeProject.distoModel,
           onUnlockProject: widget.onUnlockProject,
@@ -839,6 +841,10 @@ class _ResultsExportPaneState extends State<ResultsExportPane> {
                                 opening: draftOp,
                                 wallCode: wall.code,
                                 distoModel: widget.activeProject.distoModel,
+                                availableTemplates: collectJambTemplates(
+                                  widget.activeProject.internalData,
+                                  excludeOpeningId: draftOp.id,
+                                ),
                               ),
                             );
                             if (res != null && ctx.mounted) {

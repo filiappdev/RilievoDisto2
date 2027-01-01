@@ -32,6 +32,7 @@ class RoomSketchCanvas extends StatefulWidget {
     String? summary,
   })? onApplyPlanTrace;
   final ValueChanged<Size>? onCanvasSizeChanged;
+  final ValueChanged<Size?>? onPhotoImageSizeChanged;
 
   const RoomSketchCanvas({
     super.key,
@@ -47,6 +48,7 @@ class RoomSketchCanvas extends StatefulWidget {
     required this.onClearPhoto,
     this.onApplyPlanTrace,
     this.onCanvasSizeChanged,
+    this.onPhotoImageSizeChanged,
   });
 
   @override
@@ -141,6 +143,7 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
           _snapIndex = null;
           _activeSnap = null;
         });
+        widget.onPhotoImageSizeChanged?.call(null);
       }
       return;
     }
@@ -153,6 +156,11 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
         _snapIndex = null;
         _activeSnap = null;
       });
+      widget.onPhotoImageSizeChanged?.call(
+        img != null
+            ? Size(img.width.toDouble(), img.height.toDouble())
+            : null,
+      );
       if (img != null) {
         final idx = await PlanSnapIndex.buildFromUiImage(img);
         if (mounted && widget.room.sketchPhotoPath == path) {
@@ -236,13 +244,21 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
     final a = verts[insertAfter];
     final b = verts[(insertAfter + 1) % verts.length];
     final next = [...verts];
+    final midImgU = (a.hasImgCoords && b.hasImgCoords)
+        ? (a.imgU! + b.imgU!) / 2.0
+        : null;
+    final midImgV = (a.hasImgCoords && b.hasImgCoords)
+        ? (a.imgV! + b.imgV!) / 2.0
+        : null;
     next.insert(
       insertAfter + 1,
       RoomSketchVertex(
         id: makeInternalId('vx'),
         label: 'X',
-        xPct: ((a.xPct + b.xPct) / 2.0).clamp(6.0, 94.0).toDouble(),
-        yPct: ((a.yPct + b.yPct) / 2.0).clamp(6.0, 94.0).toDouble(),
+        xPct: ((a.xPct + b.xPct) / 2.0).clamp(2.0, 98.0).toDouble(),
+        yPct: ((a.yPct + b.yPct) / 2.0).clamp(2.0, 98.0).toDouble(),
+        imgU: midImgU,
+        imgV: midImgV,
       ),
     );
     widget.onChangeVertices(_relabeled(next));
@@ -324,7 +340,14 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       return;
     }
 
-    final displayData = _computeSketchDisplayData(widget.room, size);
+    final displayData = _computeSketchDisplayData(
+      widget.room,
+      size,
+      decodedPhoto: isPhotoMode ? _decodedPhoto : null,
+      photoZoom: _liveZoom,
+      photoPanX: _livePanX,
+      photoPanY: _livePanY,
+    );
     final displayPts = displayData.pts;
 
     if (!(isPhotoMode && _panPhotoToolActive && !_photoLocked) &&
@@ -401,22 +424,29 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
       if (isPhoto) {
         Offset targetPx = pos;
         PlanSnapResult? snap;
-        if (_magnetEnabled && _snapIndex != null && _decodedPhoto != null) {
-          final mapper = PlanCoordinateMapper(
-            canvasSize: size,
-            imgWidth: _decodedPhoto!.width.toDouble(),
-            imgHeight: _decodedPhoto!.height.toDouble(),
-            zoom: _liveZoom,
-            panX: _livePanX,
-            panY: _livePanY,
-          );
+        final PlanCoordinateMapper? mapper = _decodedPhoto != null
+            ? PlanCoordinateMapper(
+                canvasSize: size,
+                imgWidth: _decodedPhoto!.width.toDouble(),
+                imgHeight: _decodedPhoto!.height.toDouble(),
+                zoom: _liveZoom,
+                panX: _livePanX,
+                panY: _livePanY,
+              )
+            : null;
+        final currentPts = _computeSketchDisplayData(
+          widget.room,
+          size,
+          decodedPhoto: _decodedPhoto,
+          photoZoom: _liveZoom,
+          photoPanX: _livePanX,
+          photoPanY: _livePanY,
+        ).pts;
+        if (_magnetEnabled && _snapIndex != null && mapper != null) {
           final others = <Offset>[];
-          for (int i = 0; i < widget.room.sketchVertices.length; i++) {
+          for (int i = 0; i < currentPts.length; i++) {
             if (i == idx) continue;
-            final v = widget.room.sketchVertices[i];
-            others.add(
-              Offset((v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height),
-            );
+            others.add(currentPts[i]);
           }
           snap = _snapIndex!.snapCanvasPoint(
             pos,
@@ -426,11 +456,31 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
           targetPx = snap.canvasPos;
         }
         final xPct =
-            ((targetPx.dx / size.width) * 100.0).clamp(4.0, 96.0).toDouble();
+            ((targetPx.dx / size.width) * 100.0).clamp(1.0, 99.0).toDouble();
         final yPct =
-            ((targetPx.dy / size.height) * 100.0).clamp(4.0, 96.0).toDouble();
+            ((targetPx.dy / size.height) * 100.0).clamp(1.0, 99.0).toDouble();
         final next = [...widget.room.sketchVertices];
-        next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
+        if (mapper != null) {
+          for (int i = 0; i < next.length; i++) {
+            if (i == idx) {
+              final imgPt = mapper.canvasToImg(targetPx);
+              next[i] = next[i].copyWith(
+                xPct: xPct,
+                yPct: yPct,
+                imgU: imgPt.x,
+                imgV: imgPt.y,
+              );
+            } else if (!next[i].hasImgCoords && i < currentPts.length) {
+              final fallbackPt = mapper.canvasToImg(currentPts[i]);
+              next[i] = next[i].copyWith(
+                imgU: fallbackPt.x,
+                imgV: fallbackPt.y,
+              );
+            }
+          }
+        } else {
+          next[idx] = next[idx].copyWith(xPct: xPct, yPct: yPct);
+        }
         setState(() {
           _dragFingerLocal = targetPx;
           _activeSnap = snap;
@@ -557,7 +607,14 @@ class _RoomSketchCanvasState extends State<RoomSketchCanvas> {
 
   void _handleTapDown(TapDownDetails details, Size size) {
     final pos = details.localPosition;
-    final pts = _computeSketchDisplayData(widget.room, size).pts;
+    final pts = _computeSketchDisplayData(
+      widget.room,
+      size,
+      decodedPhoto: widget.room.sketchMode == 'PHOTO' ? _decodedPhoto : null,
+      photoZoom: _liveZoom,
+      photoPanX: _livePanX,
+      photoPanY: _livePanY,
+    ).pts;
     final walls = widget.room.walls;
     for (int i = 0; i < pts.length && i < walls.length; i++) {
       final a = Point2D(pts[i].dx, pts[i].dy);
@@ -1047,7 +1104,14 @@ class _SketchDisplayData {
   Offset worldToPx(Point2D p) => Offset(p.x * scale + offsetX, p.y * scale + offsetY);
 }
 
-_SketchDisplayData _computeSketchDisplayData(InternalRoom room, Size size) {
+_SketchDisplayData _computeSketchDisplayData(
+  InternalRoom room,
+  Size size, {
+  ui.Image? decodedPhoto,
+  double photoZoom = 1.0,
+  double photoPanX = 0.0,
+  double photoPanY = 0.0,
+}) {
   final verts = room.sketchVertices;
   if (verts.length < 3) {
     return const _SketchDisplayData(
@@ -1062,10 +1126,25 @@ _SketchDisplayData _computeSketchDisplayData(InternalRoom room, Size size) {
   }
 
   if (room.sketchMode == 'PHOTO') {
-    final pts = verts
-        .map((v) => Offset(
-            (v.xPct / 100.0) * size.width, (v.yPct / 100.0) * size.height))
-        .toList();
+    final PlanCoordinateMapper? mapper = decodedPhoto != null
+        ? PlanCoordinateMapper(
+            canvasSize: size,
+            imgWidth: decodedPhoto.width.toDouble(),
+            imgHeight: decodedPhoto.height.toDouble(),
+            zoom: photoZoom,
+            panX: photoPanX,
+            panY: photoPanY,
+          )
+        : null;
+    final pts = verts.map((v) {
+      if (mapper != null && v.hasImgCoords) {
+        return mapper.imgToCanvas(Point2D(v.imgU!, v.imgV!));
+      }
+      return Offset(
+        (v.xPct / 100.0) * size.width,
+        (v.yPct / 100.0) * size.height,
+      );
+    }).toList();
     return _SketchDisplayData(
       pts: pts,
       frames: const [],
@@ -1187,7 +1266,14 @@ class _RoomSketchPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final verts = room.sketchVertices;
-    final data = _computeSketchDisplayData(room, size);
+    final data = _computeSketchDisplayData(
+      room,
+      size,
+      decodedPhoto: decodedPhoto,
+      photoZoom: photoZoom,
+      photoPanX: photoPanX,
+      photoPanY: photoPanY,
+    );
     final isDraggingScaled =
         data.isScaled && draggingIdx != null && liveDragPts != null;
     final pts = isDraggingScaled ? liveDragPts! : data.pts;

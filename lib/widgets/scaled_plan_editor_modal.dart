@@ -1,9 +1,40 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../models/survey_models.dart';
+import '../services/crosshair_renderer.dart';
 import '../services/internal_geometry.dart';
+import '../services/plan_edge_detector.dart';
 import 'opening_detail_photo_modal.dart';
 import 'opening_jamb_grid_modal.dart';
+
+class _PlanBackgroundAlignment {
+  final Point2D centerImgPx;
+  final Point2D centerWorld;
+  final double worldPerImgPx;
+  final double angleRad;
+  final double sy;
+
+  const _PlanBackgroundAlignment({
+    required this.centerImgPx,
+    required this.centerWorld,
+    required this.worldPerImgPx,
+    required this.angleRad,
+    required this.sy,
+  });
+
+  Point2D imgNormToWorld(Point2D norm, double imgW, double imgH) {
+    final dx = norm.x * imgW - centerImgPx.x;
+    final dy = (norm.y * imgH - centerImgPx.y) * sy;
+    final c = math.cos(angleRad);
+    final s = math.sin(angleRad);
+    return Point2D(
+      centerWorld.x + worldPerImgPx * (c * dx - s * dy),
+      centerWorld.y + worldPerImgPx * (s * dx + c * dy),
+    );
+  }
+}
 
 class _CadQuoteHitBox {
   final int wallIndex;
@@ -21,6 +52,7 @@ class _CadQuoteHitBox {
 
 class ScaledPlanEditorModal extends StatefulWidget {
   final InternalRoom room;
+  final List<InternalRoom> allRooms;
   final bool isClosed;
   final DistoModel distoModel;
   final ValueChanged<InternalRoom> onSaveRoom;
@@ -29,6 +61,7 @@ class ScaledPlanEditorModal extends StatefulWidget {
   const ScaledPlanEditorModal({
     super.key,
     required this.room,
+    this.allRooms = const [],
     this.isClosed = false,
     this.distoModel = DistoModel.d5,
     required this.onSaveRoom,
@@ -48,7 +81,14 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   OpeningKind? _draggingKind;
   bool _draggingStair = false;
   Offset? _dragPointerLocal;
-  ({int wallIndex, double offsetM, double widthM})? _snapPreview;
+  ({
+    int wallIndex,
+    double offsetM,
+    double widthM,
+    bool snappedMagnet,
+    bool fromSpan,
+    String? magnetLabel,
+  })? _snapPreview;
   ({
     int wallIndex,
     int? wallIndexB,
@@ -68,11 +108,146 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
 
   Offset? _lastPanPos;
 
+  ui.Image? _decodedPhoto;
+  PlanSnapIndex? _snapIndex;
+  List<DetectedWallOpening> _detectedPlanOpenings = const [];
+  bool _showPlanBackground = true;
+  bool _magnetEnabled = true;
+
   @override
   void initState() {
     super.initState();
     _room = widget.room;
     _isClosed = widget.isClosed;
+    _initPlanBackground();
+  }
+
+  @override
+  void dispose() {
+    _decodedPhoto?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initPlanBackground() async {
+    final path = _room.sketchPhotoPath;
+    if (path == null || path.trim().isEmpty) return;
+    if (!File(path).existsSync()) return;
+    final img = await decodeFileUiImage(path);
+    if (!mounted) {
+      img?.dispose();
+      return;
+    }
+    if (img == null) return;
+    _decodedPhoto?.dispose();
+    setState(() => _decodedPhoto = img);
+
+    final snapIdx = await PlanSnapIndex.buildFromUiImage(img);
+    if (!mounted) return;
+    final vertsImg = _extractVertsImgNorm(
+      img.width.toDouble(),
+      img.height.toDouble(),
+    );
+    final detected = (snapIdx != null && vertsImg.length >= 3)
+        ? snapIdx.detectOpeningsAlongPolygon(vertsImg)
+        : const <DetectedWallOpening>[];
+    setState(() {
+      _snapIndex = snapIdx;
+      _detectedPlanOpenings = detected;
+    });
+  }
+
+  List<Point2D> _extractVertsImgNorm(double imgW, double imgH) {
+    final verts = _room.sketchVertices;
+    if (verts.isEmpty) return const [];
+    const canvasH = 295.0;
+    final aspect = (_room.sketchAspectRatio != null &&
+            _room.sketchAspectRatio!.isFinite &&
+            _room.sketchAspectRatio! > 0.25)
+        ? _room.sketchAspectRatio!
+        : 1.22;
+    final canvasW = aspect * canvasH;
+    final mapper = PlanCoordinateMapper(
+      canvasSize: Size(canvasW, canvasH),
+      imgWidth: imgW,
+      imgHeight: imgH,
+      zoom: _room.photoZoom,
+      panX: _room.photoPanX,
+      panY: _room.photoPanY,
+    );
+    return [
+      for (final v in verts)
+        v.hasImgCoords
+            ? Point2D(v.imgU!, v.imgV!)
+            : mapper.canvasToImg(
+                Offset((v.xPct / 100.0) * canvasW, (v.yPct / 100.0) * canvasH),
+              ),
+    ];
+  }
+
+  _PlanBackgroundAlignment? _computePlanAlignment(
+    List<OutwardWallFrame> frames,
+    ui.Image? img,
+  ) {
+    if (img == null || frames.length < 3) return null;
+    if (_room.sketchVertices.length != frames.length) return null;
+    final imgW = img.width.toDouble();
+    final imgH = img.height.toDouble();
+    final norms = _extractVertsImgNorm(imgW, imgH);
+    if (norms.length != frames.length) return null;
+
+    final ptsPx = <Point2D>[
+      for (final n in norms) Point2D(n.x * imgW, n.y * imgH),
+    ];
+    final ptsWorld = <Point2D>[
+      for (final f in frames) f.innerA,
+    ];
+
+    double areaP = 0.0;
+    double areaW = 0.0;
+    double cPxX = 0.0, cPxY = 0.0;
+    double cWX = 0.0, cWY = 0.0;
+    final n = ptsPx.length;
+    for (int i = 0; i < n; i++) {
+      final p0 = ptsPx[i];
+      final p1 = ptsPx[(i + 1) % n];
+      final w0 = ptsWorld[i];
+      final w1 = ptsWorld[(i + 1) % n];
+      areaP += p0.x * p1.y - p1.x * p0.y;
+      areaW += w0.x * w1.y - w1.x * w0.y;
+      cPxX += p0.x;
+      cPxY += p0.y;
+      cWX += w0.x;
+      cWY += w0.y;
+    }
+    final centerImgPx = Point2D(cPxX / n, cPxY / n);
+    final centerWorld = Point2D(cWX / n, cWY / n);
+    final sy = (areaP * areaW < 0) ? -1.0 : 1.0;
+
+    double denom = 0.0;
+    double numA = 0.0;
+    double numB = 0.0;
+    for (int i = 0; i < n; i++) {
+      final px = ptsPx[i].x - centerImgPx.x;
+      final py = (ptsPx[i].y - centerImgPx.y) * sy;
+      final wx = ptsWorld[i].x - centerWorld.x;
+      final wy = ptsWorld[i].y - centerWorld.y;
+      denom += px * px + py * py;
+      numA += px * wx + py * wy;
+      numB += px * wy - py * wx;
+    }
+    if (denom < 1e-6) return null;
+    final a = numA / denom;
+    final b = numB / denom;
+    final worldPerImgPx = math.sqrt(a * a + b * b);
+    if (!worldPerImgPx.isFinite || worldPerImgPx <= 1e-7) return null;
+    final angleRad = math.atan2(b, a);
+    return _PlanBackgroundAlignment(
+      centerImgPx: centerImgPx,
+      centerWorld: centerWorld,
+      worldPerImgPx: worldPerImgPx,
+      angleRad: angleRad,
+      sy: sy,
+    );
   }
 
   void _commit(InternalRoom updated) {
@@ -125,21 +300,89 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
   ) =>
       Point2D((px.dx - tf.offsetX) / tf.scale, (px.dy - tf.offsetY) / tf.scale);
 
-  ({int wallIndex, double offsetM, double widthM})? _findSnapOnWalls(
+  double _snapOffsetToPlanFeatures(
+    int wallIdx,
+    OutwardWallFrame f,
+    double candidateOffsetM,
+    double widthM,
+    _PlanBackgroundAlignment? align,
+  ) {
+    if (!_magnetEnabled || !_showPlanBackground || _decodedPhoto == null || align == null) {
+      return candidateOffsetM;
+    }
+    double bestOffset = candidateOffsetM;
+    double bestDelta = 0.16;
+
+    for (final dop in _detectedPlanOpenings) {
+      if (dop.wallIndex != wallIdx) continue;
+      final startM = dop.startFrac * f.lengthM;
+      final endM = dop.endFrac * f.lengthM;
+      final midM = (startM + endM) * 0.5;
+      final dStart = (candidateOffsetM - startM).abs();
+      if (dStart < bestDelta) {
+        bestDelta = dStart;
+        bestOffset = startM;
+      }
+      final dEnd = ((candidateOffsetM + widthM) - endM).abs();
+      if (dEnd < bestDelta) {
+        bestDelta = dEnd;
+        bestOffset = endM - widthM;
+      }
+      final dMid = ((candidateOffsetM + widthM * 0.5) - midM).abs();
+      if (dMid < bestDelta) {
+        bestDelta = dMid;
+        bestOffset = midM - widthM * 0.5;
+      }
+    }
+
+    if (_snapIndex != null) {
+      final imgW = _decodedPhoto!.width.toDouble();
+      final imgH = _decodedPhoto!.height.toDouble();
+      final maxBand = math.max(0.32, f.averageThicknessM * 1.15);
+      for (final cNorm in _snapIndex!.cornersImg) {
+        final cW = align.imgNormToWorld(cNorm, imgW, imgH);
+        final cProj = projectPointOntoSegment(cW, f.innerA, f.innerB);
+        if (cProj.dist > maxBand) continue;
+        final cM = cProj.distFromStartM;
+        final dL = (candidateOffsetM - cM).abs();
+        if (dL < bestDelta) {
+          bestDelta = dL;
+          bestOffset = cM;
+        }
+        final dR = ((candidateOffsetM + widthM) - cM).abs();
+        if (dR < bestDelta) {
+          bestDelta = dR;
+          bestOffset = cM - widthM;
+        }
+      }
+    }
+
+    return bestOffset.clamp(0.0, math.max(0.0, f.lengthM - widthM)).toDouble();
+  }
+
+  ({
+    int wallIndex,
+    double offsetM,
+    double widthM,
+    bool snappedMagnet,
+    bool fromSpan,
+    String? magnetLabel,
+  })? _findSnapOnWalls(
     Offset localPx,
     OpeningKind kind,
     List<OutwardWallFrame> frames,
     ({double scale, double offsetX, double offsetY}) tf,
+    _PlanBackgroundAlignment? align,
   ) {
     final defaultWidth = kind == OpeningKind.porta
         ? (parseNumericMeasureM(_room.lastDoorWidthM) ?? 0.80)
         : (parseNumericMeasureM(_room.lastWindowWidthM) ?? 1.20);
 
     final ptWorld = _pxToWorld(localPx, tf);
-    const snapTolerancePx = 40.0;
+    const snapTolerancePx = 42.0;
     int bestWall = -1;
     double bestDistPx = snapTolerancePx;
-    double bestStartM = 0.0;
+    double bestProjM = 0.0;
 
     for (int i = 0; i < frames.length; i++) {
       final f = frames[i];
@@ -157,25 +400,123 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
       if (distPx <= bestDistPx) {
         bestDistPx = distPx;
         bestWall = i;
-        final wClamped = math.min(f.lengthM, defaultWidth);
-        bestStartM = (proj.distFromStartM - wClamped / 2.0)
-            .clamp(0.0, math.max(0.0, f.lengthM - wClamped))
-            .toDouble();
+        bestProjM = proj.distFromStartM;
       }
     }
 
     if (bestWall == -1) return null;
-    final wClamped = math.min(frames[bestWall].lengthM, defaultWidth);
+    final f = frames[bestWall];
+    final wClamped = math.min(f.lengthM, defaultWidth);
+    double bestStartM = (bestProjM - wClamped / 2.0)
+        .clamp(0.0, math.max(0.0, f.lengthM - wClamped))
+        .toDouble();
+
+    if (_magnetEnabled && _showPlanBackground && _decodedPhoto != null && align != null) {
+      // 1. Magnetic catch on detected door/window spans along this wall
+      DetectedWallOpening? bestSpan;
+      double bestSpanScore = double.infinity;
+      for (final dop in _detectedPlanOpenings) {
+        if (dop.wallIndex != bestWall) continue;
+        final startM = dop.startFrac * f.lengthM;
+        final endM = dop.endFrac * f.lengthM;
+        if (bestProjM >= startM - 0.28 && bestProjM <= endM + 0.28) {
+          final midM = (startM + endM) * 0.5;
+          final d = (bestProjM - midM).abs();
+          if (d < bestSpanScore) {
+            bestSpanScore = d;
+            bestSpan = dop;
+          }
+        }
+      }
+      if (bestSpan != null) {
+        final rawStartM = (bestSpan.startFrac * f.lengthM)
+            .clamp(0.0, math.max(0.0, f.lengthM - 0.30))
+            .toDouble();
+        final rawEndM = (bestSpan.endFrac * f.lengthM)
+            .clamp(rawStartM + 0.30, f.lengthM)
+            .toDouble();
+        final spanWidth = (((rawEndM - rawStartM) * 100).round() / 100.0)
+            .clamp(0.30, f.lengthM - rawStartM)
+            .toDouble();
+        return (
+          wallIndex: bestWall,
+          offsetM: (rawStartM * 1000).round() / 1000.0,
+          widthM: spanWidth,
+          snappedMagnet: true,
+          fromSpan: true,
+          magnetLabel: bestSpan.kind == OpeningKind.porta
+              ? 'Calamita · Porta'
+              : 'Calamita · Finestra',
+        );
+      }
+
+      // 2. Fallback magnetic catch on structural wall corners / jambs
+      if (_snapIndex != null) {
+        final imgW = _decodedPhoto!.width.toDouble();
+        final imgH = _decodedPhoto!.height.toDouble();
+        final maxBand = math.max(0.32, f.averageThicknessM * 1.15);
+        double bestJambDelta = 0.24;
+        double? snappedJambOffset;
+        for (final cNorm in _snapIndex!.cornersImg) {
+          final cW = align.imgNormToWorld(cNorm, imgW, imgH);
+          final cProj = projectPointOntoSegment(cW, f.innerA, f.innerB);
+          if (cProj.dist > maxBand) continue;
+          final cM = cProj.distFromStartM;
+          final candLeft = cM.clamp(0.0, math.max(0.0, f.lengthM - wClamped)).toDouble();
+          final dL = (bestStartM - candLeft).abs();
+          if (dL < bestJambDelta) {
+            bestJambDelta = dL;
+            snappedJambOffset = candLeft;
+          }
+          final candRight =
+              (cM - wClamped).clamp(0.0, math.max(0.0, f.lengthM - wClamped)).toDouble();
+          final dR = (bestStartM - candRight).abs();
+          if (dR < bestJambDelta) {
+            bestJambDelta = dR;
+            snappedJambOffset = candRight;
+          }
+          final candCenter = (cM - wClamped * 0.5)
+              .clamp(0.0, math.max(0.0, f.lengthM - wClamped))
+              .toDouble();
+          final dC = (bestStartM - candCenter).abs();
+          if (dC < bestJambDelta) {
+            bestJambDelta = dC;
+            snappedJambOffset = candCenter;
+          }
+        }
+        if (snappedJambOffset != null) {
+          return (
+            wallIndex: bestWall,
+            offsetM: (snappedJambOffset * 1000).round() / 1000.0,
+            widthM: wClamped,
+            snappedMagnet: true,
+            fromSpan: false,
+            magnetLabel: 'Calamita · Spigolo',
+          );
+        }
+      }
+    }
+
     return (
       wallIndex: bestWall,
       offsetM: (bestStartM * 1000).round() / 1000.0,
       widthM: wClamped,
+      snappedMagnet: false,
+      fromSpan: false,
+      magnetLabel: null,
     );
   }
 
   void _placeOpeningAtSnap(
     OpeningKind kind,
-    ({int wallIndex, double offsetM, double widthM}) snap,
+    ({
+      int wallIndex,
+      double offsetM,
+      double widthM,
+      bool snappedMagnet,
+      bool fromSpan,
+      String? magnetLabel,
+    }) snap,
     double wallFrameLenM,
   ) {
     final walls = [..._room.walls];
@@ -185,14 +526,18 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
         .where((o) => o.kind == kind)
         .length;
 
+    final resolvedWidthM = snap.fromSpan
+        ? snap.widthM.toStringAsFixed(2)
+        : (kind == OpeningKind.porta
+            ? _room.lastDoorWidthM
+            : _room.lastWindowWidthM);
+
     final newOp = WallOpening(
       id: makeInternalId('op'),
       kind: kind,
       label: '${kind == OpeningKind.porta ? 'P' : 'F'}${countOfKind + 1}',
       offsetM: snap.offsetM,
-      widthM: kind == OpeningKind.porta
-          ? _room.lastDoorWidthM
-          : _room.lastWindowWidthM,
+      widthM: resolvedWidthM,
       heightM: kind == OpeningKind.porta
           ? _room.lastDoorHeightM
           : _room.lastWindowHeightM,
@@ -498,6 +843,7 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     ({int wallIndex, String openingId}) target,
     List<OutwardWallFrame> frames,
     ({double scale, double offsetX, double offsetY}) tf,
+    _PlanBackgroundAlignment? align,
   ) {
     if (_isClosed) return;
     final wallIdx = target.wallIndex;
@@ -518,9 +864,10 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     if (opIdx < 0) return;
     final op = ops[opIdx];
     final w = math.min(f.lengthM, parseNumericMeasureM(op.widthM) ?? 0.8);
-    final nextOffset = (proj.distFromStartM - w / 2.0)
+    final rawOffset = (proj.distFromStartM - w / 2.0)
         .clamp(0.0, math.max(0.0, f.lengthM - w))
         .toDouble();
+    final nextOffset = _snapOffsetToPlanFeatures(wallIdx, f, rawOffset, w, align);
     final roundedOffset = (nextOffset * 1000).round() / 1000.0;
     ops[opIdx] = op.copyWith(offsetM: roundedOffset);
     final withMoved = walls[wallIdx].copyWith(openings: sortWallOpenings(ops));
@@ -915,6 +1262,10 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
     WallOpening op,
     double wallLengthM,
   ) async {
+    final effectiveRooms = <InternalRoom>[
+      for (final r in widget.allRooms) r.id == _room.id ? _room : r,
+      if (!widget.allRooms.any((r) => r.id == _room.id)) _room,
+    ];
     final updatedProfile = await showDialog<OpeningJambProfile>(
       context: context,
       builder: (_) => OpeningJambGridModal(
@@ -922,6 +1273,11 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
         wallCode: _room.walls[wallIndex].code,
         distoModel: widget.distoModel,
         isClosed: _isClosed,
+        availableTemplates: collectJambTemplates(
+          null,
+          fallbackRooms: effectiveRooms,
+          excludeOpeningId: op.id,
+        ),
       ),
     );
     if (updatedProfile == null || !mounted || _isClosed) return;
@@ -1036,13 +1392,14 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                   final size = Size(constraints.maxWidth, constraints.maxHeight);
                   final tf = _computeTransform(frames, size);
                   final quotes = _buildQuoteHitBoxes(frames, tf);
+                  final align = _computePlanAlignment(frames, _decodedPhoto);
 
                   return Listener(
                     onPointerMove: (ev) {
                       if (_draggingKind != null) {
                         final local = ev.localPosition;
                         final snap = _findSnapOnWalls(
-                            local, _draggingKind!, frames, tf);
+                            local, _draggingKind!, frames, tf, align);
                         setState(() {
                           _dragPointerLocal = local;
                           _snapPreview = snap;
@@ -1148,7 +1505,12 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                             if (_draggingKind != null || _draggingStair) return;
                             if (_movingOpening != null) {
                               _moveExistingOpening(
-                                  d.localPosition, _movingOpening!, frames, tf);
+                                d.localPosition,
+                                _movingOpening!,
+                                frames,
+                                tf,
+                                align,
+                              );
                               return;
                             }
                             if (_movingStair != null) {
@@ -1225,90 +1587,164 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                               dragPointer: _dragPointerLocal,
                               snapPreview: _snapPreview,
                               stairSnapPreview: _stairSnapPreview,
+                              decodedPhoto: _decodedPhoto,
+                              planAlignment: align,
+                              showPlanBackground: _showPlanBackground,
+                              magnetEnabled: _magnetEnabled,
+                              detectedPlanOpenings: _detectedPlanOpenings,
+                              isClosed: _isClosed,
                             ),
                             child: const SizedBox.expand(),
                           ),
                         ),
 
-                        // Top-left draggable Door, Window & Stair palette
-                        if (!_isClosed)
+                        // Top toolbar: draggable palette + locked plan background & magnet toggles
+                        if (!_isClosed || _decodedPhoto != null)
                           Positioned(
                             left: 12,
+                            right: 12,
                             top: 12,
-                            child: Card(
-                              elevation: 4,
-                              color: const Color(0xFFFCF9F5),
-                              child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _DraggableOpeningPaletteChip(
-                                      kind: OpeningKind.porta,
-                                      label: 'Porta',
-                                      icon: Icons.door_front_door_outlined,
-                                      onDragStart: (globalPos) {
-                                        final box = context.findRenderObject()
-                                            as RenderBox?;
-                                        final local = box != null
-                                            ? box.globalToLocal(globalPos)
-                                            : Offset.zero;
-                                        setState(() {
-                                          _draggingKind = OpeningKind.porta;
-                                          _draggingStair = false;
-                                          _stairSnapPreview = null;
-                                          _snapPreview = null;
-                                          _dragPointerLocal = local;
-                                        });
-                                      },
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (!_isClosed)
+                                  Card(
+                                    elevation: 4,
+                                    color: const Color(0xFFFCF9F5),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _DraggableOpeningPaletteChip(
+                                            kind: OpeningKind.porta,
+                                            label: 'Porta',
+                                            icon: Icons.door_front_door_outlined,
+                                            onDragStart: (globalPos) {
+                                              final box = context.findRenderObject()
+                                                  as RenderBox?;
+                                              final local = box != null
+                                                  ? box.globalToLocal(globalPos)
+                                                  : Offset.zero;
+                                              setState(() {
+                                                _draggingKind = OpeningKind.porta;
+                                                _draggingStair = false;
+                                                _stairSnapPreview = null;
+                                                _snapPreview = null;
+                                                _dragPointerLocal = local;
+                                              });
+                                            },
+                                          ),
+                                          const SizedBox(width: 6),
+                                          _DraggableOpeningPaletteChip(
+                                            kind: OpeningKind.finestra,
+                                            label: 'Finestra',
+                                            icon: Icons.window_outlined,
+                                            onDragStart: (globalPos) {
+                                              final box = context.findRenderObject()
+                                                  as RenderBox?;
+                                              final local = box != null
+                                                  ? box.globalToLocal(globalPos)
+                                                  : Offset.zero;
+                                              setState(() {
+                                                _draggingKind = OpeningKind.finestra;
+                                                _draggingStair = false;
+                                                _stairSnapPreview = null;
+                                                _snapPreview = null;
+                                                _dragPointerLocal = local;
+                                              });
+                                            },
+                                          ),
+                                          const SizedBox(width: 6),
+                                          _DraggablePaletteChip(
+                                            label: 'Scala',
+                                            icon: Icons.stairs_outlined,
+                                            color: const Color(0xFF0F766E),
+                                            onDragStart: (globalPos) {
+                                              final box = context.findRenderObject()
+                                                  as RenderBox?;
+                                              final local = box != null
+                                                  ? box.globalToLocal(globalPos)
+                                                  : Offset.zero;
+                                              setState(() {
+                                                _draggingStair = true;
+                                                _draggingKind = null;
+                                                _snapPreview = null;
+                                                _stairSnapPreview = null;
+                                                _dragPointerLocal = local;
+                                              });
+                                            },
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    const SizedBox(width: 6),
-                                    _DraggableOpeningPaletteChip(
-                                      kind: OpeningKind.finestra,
-                                      label: 'Finestra',
-                                      icon: Icons.window_outlined,
-                                      onDragStart: (globalPos) {
-                                        final box = context.findRenderObject()
-                                            as RenderBox?;
-                                        final local = box != null
-                                            ? box.globalToLocal(globalPos)
-                                            : Offset.zero;
-                                        setState(() {
-                                          _draggingKind = OpeningKind.finestra;
-                                          _draggingStair = false;
-                                          _stairSnapPreview = null;
-                                          _snapPreview = null;
-                                          _dragPointerLocal = local;
-                                        });
-                                      },
+                                  ),
+                                if (_decodedPhoto != null)
+                                  Card(
+                                    elevation: 4,
+                                    color: const Color(0xFFFCF9F5),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 6),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          FilterChip(
+                                            visualDensity: VisualDensity.compact,
+                                            avatar: Icon(
+                                              _showPlanBackground
+                                                  ? Icons.layers
+                                                  : Icons.layers_outlined,
+                                              size: 15,
+                                            ),
+                                            label: const Text(
+                                              'Planimetria',
+                                              style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700),
+                                            ),
+                                            selected: _showPlanBackground,
+                                            onSelected: (v) => setState(
+                                                () => _showPlanBackground = v),
+                                          ),
+                                          if (!_isClosed) ...[
+                                            const SizedBox(width: 6),
+                                            FilterChip(
+                                              visualDensity: VisualDensity.compact,
+                                              avatar: Icon(
+                                                Icons.gps_fixed,
+                                                size: 15,
+                                                color: (_showPlanBackground &&
+                                                        _magnetEnabled)
+                                                    ? const Color(0xFF0891B2)
+                                                    : null,
+                                              ),
+                                              label: const Text(
+                                                'Calamita',
+                                                style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700),
+                                              ),
+                                              selected: _showPlanBackground &&
+                                                  _magnetEnabled,
+                                              onSelected: _showPlanBackground
+                                                  ? (v) => setState(
+                                                      () => _magnetEnabled = v)
+                                                  : null,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
                                     ),
-                                    const SizedBox(width: 6),
-                                    _DraggablePaletteChip(
-                                      label: 'Scala',
-                                      icon: Icons.stairs_outlined,
-                                      color: const Color(0xFF0F766E),
-                                      onDragStart: (globalPos) {
-                                        final box = context.findRenderObject()
-                                            as RenderBox?;
-                                        final local = box != null
-                                            ? box.globalToLocal(globalPos)
-                                            : Offset.zero;
-                                        setState(() {
-                                          _draggingStair = true;
-                                          _draggingKind = null;
-                                          _snapPreview = null;
-                                          _stairSnapPreview = null;
-                                          _dragPointerLocal = local;
-                                        });
-                                      },
-                                    ),
-                                  ],
-                                ),
-                              ),
+                                  ),
+                              ],
                             ),
                           ),
 
-                        // Hint pill bottom-left
+                        // Hint bottom-left
                         Positioned(
                           left: 12,
                           bottom: 12,
@@ -1322,7 +1758,11 @@ class _ScaledPlanEditorModalState extends State<ScaledPlanEditorModal> {
                             child: Text(
                               _isClosed
                                   ? 'Progetto chiuso (sola lettura) · Tocca "Riapri" per modificare'
-                                  : 'Trascina Porta/Finestra su muro o Scala in pianta · Tocca per modificare',
+                                  : (_decodedPhoto != null &&
+                                          _showPlanBackground &&
+                                          _magnetEnabled
+                                      ? 'Planimetria bloccata sotto il CAD · Trascina Porta/Finestra con calamita su infissi o Scala'
+                                      : 'Trascina Porta/Finestra su muro o Scala in pianta · Tocca per modificare'),
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 11),
                             ),
@@ -2473,7 +2913,14 @@ class _ScaledPlanPainter extends CustomPainter {
   final OpeningKind? draggingKind;
   final bool draggingStair;
   final Offset? dragPointer;
-  final ({int wallIndex, double offsetM, double widthM})? snapPreview;
+  final ({
+    int wallIndex,
+    double offsetM,
+    double widthM,
+    bool snappedMagnet,
+    bool fromSpan,
+    String? magnetLabel,
+  })? snapPreview;
   final ({
     int wallIndex,
     int? wallIndexB,
@@ -2483,6 +2930,12 @@ class _ScaledPlanPainter extends CustomPainter {
     double? cornerAngleDeg,
     bool? mirrored,
   })? stairSnapPreview;
+  final ui.Image? decodedPhoto;
+  final _PlanBackgroundAlignment? planAlignment;
+  final bool showPlanBackground;
+  final bool magnetEnabled;
+  final List<DetectedWallOpening> detectedPlanOpenings;
+  final bool isClosed;
 
   _ScaledPlanPainter({
     required this.room,
@@ -2497,19 +2950,49 @@ class _ScaledPlanPainter extends CustomPainter {
     required this.dragPointer,
     required this.snapPreview,
     this.stairSnapPreview,
+    this.decodedPhoto,
+    this.planAlignment,
+    this.showPlanBackground = true,
+    this.magnetEnabled = true,
+    this.detectedPlanOpenings = const [],
+    this.isClosed = false,
   });
 
   Offset _toPx(Point2D p) => Offset(p.x * tf.scale + tf.offsetX, p.y * tf.scale + tf.offsetY);
 
   @override
   void paint(Canvas canvas, Size size) {
+    final hasPlanBg =
+        showPlanBackground && decodedPhoto != null && planAlignment != null;
+
+    // Locked background planimetria aligned 1:1 with CAD polygon
+    if (hasPlanBg) {
+      final align = planAlignment!;
+      final centerPx = _toPx(align.centerWorld);
+      canvas.save();
+      canvas.translate(centerPx.dx, centerPx.dy);
+      canvas.rotate(align.angleRad);
+      canvas.scale(
+        align.worldPerImgPx * tf.scale,
+        align.sy * align.worldPerImgPx * tf.scale,
+      );
+      canvas.drawImage(
+        decodedPhoto!,
+        Offset(-align.centerImgPx.x, -align.centerImgPx.y),
+        Paint()
+          ..color = Colors.white.withAlpha(215)
+          ..filterQuality = FilterQuality.medium,
+      );
+      canvas.restore();
+    }
+
     // Metric architectural background grid (0.5m minor, 1.0m major)
     const stepM = 0.5;
     final minorPaint = Paint()
-      ..color = const Color(0xFF94A3B8).withAlpha(32)
+      ..color = const Color(0xFF94A3B8).withAlpha(hasPlanBg ? 22 : 32)
       ..strokeWidth = 0.7;
     final majorPaint = Paint()
-      ..color = const Color(0xFF64748B).withAlpha(55)
+      ..color = const Color(0xFF64748B).withAlpha(hasPlanBg ? 38 : 55)
       ..strokeWidth = 1.0;
 
     final leftW = (-tf.offsetX / tf.scale / stepM).floorToDouble() * stepM;
@@ -2533,7 +3016,7 @@ class _ScaledPlanPainter extends CustomPainter {
 
     if (frames.isEmpty) return;
 
-    // Room floor fill
+    // Room floor fill (semi-transparent when planimetria image is shown underneath)
     final floorPath = Path()
       ..moveTo(_toPx(frames.first.innerA).dx, _toPx(frames.first.innerA).dy);
     for (final f in frames.skip(1)) {
@@ -2541,7 +3024,13 @@ class _ScaledPlanPainter extends CustomPainter {
       floorPath.lineTo(pt.dx, pt.dy);
     }
     floorPath.close();
-    canvas.drawPath(floorPath, Paint()..color = const Color(0xFFFAF5EE));
+    canvas.drawPath(
+      floorPath,
+      Paint()
+        ..color = hasPlanBg
+            ? const Color(0xFFFAF5EE).withAlpha(90)
+            : const Color(0xFFFAF5EE),
+    );
 
     // Double-line mitered walls
     for (int i = 0; i < frames.length; i++) {
@@ -2553,13 +3042,14 @@ class _ScaledPlanPainter extends CustomPainter {
         ..lineTo(_toPx(f.outerB).dx, _toPx(f.outerB).dy)
         ..lineTo(_toPx(f.outerA).dx, _toPx(f.outerA).dy)
         ..close();
-      canvas.drawPath(
-        quad,
-        Paint()
-          ..color = isSelWall
-              ? const Color(0xFFE9D8C3)
-              : const Color(0xFFE2E0DB),
-      );
+      final wallFill = isSelWall
+          ? (hasPlanBg
+              ? const Color(0xFFE9D8C3).withAlpha(155)
+              : const Color(0xFFE9D8C3))
+          : (hasPlanBg
+              ? const Color(0xFFE2E0DB).withAlpha(118)
+              : const Color(0xFFE2E0DB));
+      canvas.drawPath(quad, Paint()..color = wallFill);
       canvas.drawLine(
         _toPx(f.innerA),
         _toPx(f.innerB),
@@ -2593,7 +3083,13 @@ class _ScaledPlanPainter extends CustomPainter {
       // Openings on this wall (CAD openings, or proportional preview from wall.segments)
       if (room.walls[i].openings.isNotEmpty) {
         for (final op in room.walls[i].openings) {
-          _drawOpening(canvas, f, op, op.id == selectedOpeningId);
+          _drawOpening(
+            canvas,
+            f,
+            op,
+            op.id == selectedOpeningId,
+            hasPlanBg: hasPlanBg,
+          );
         }
       } else {
         for (final rop in resolveWallOpeningsForRender(room.walls[i], f.lengthM)) {
@@ -2615,6 +3111,7 @@ class _ScaledPlanPainter extends CustomPainter {
             false,
             isPortafinestra: rop.isPortafinestra,
             isSegmentPreview: true,
+            hasPlanBg: hasPlanBg,
           );
         }
       }
@@ -2693,6 +3190,37 @@ class _ScaledPlanPainter extends CustomPainter {
       }
     }
 
+    // Magnetic snap hints detected on planimetria walls
+    if (hasPlanBg && magnetEnabled && !isClosed) {
+      for (final dop in detectedPlanOpenings) {
+        if (dop.wallIndex < 0 || dop.wallIndex >= frames.length) continue;
+        final f = frames[dop.wallIndex];
+        final sM = dop.startFrac * f.lengthM;
+        final eM = dop.endFrac * f.lengthM;
+        final iA = Point2D(f.innerA.x + f.ux * sM, f.innerA.y + f.uy * sM);
+        final iB = Point2D(f.innerA.x + f.ux * eM, f.innerA.y + f.uy * eM);
+        final oA = f.outerPointAtM(sM);
+        final oB = f.outerPointAtM(eM);
+        final band = Path()
+          ..moveTo(_toPx(iA).dx, _toPx(iA).dy)
+          ..lineTo(_toPx(iB).dx, _toPx(iB).dy)
+          ..lineTo(_toPx(oB).dx, _toPx(oB).dy)
+          ..lineTo(_toPx(oA).dx, _toPx(oA).dy)
+          ..close();
+        canvas.drawPath(
+          band,
+          Paint()..color = const Color(0xFF06B6D4).withAlpha(65),
+        );
+        canvas.drawPath(
+          band,
+          Paint()
+            ..color = const Color(0xFF0891B2).withAlpha(185)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.6,
+        );
+      }
+    }
+
     // Snap magnetic preview
     if (draggingKind != null) {
       if (snapPreview != null) {
@@ -2706,7 +3234,20 @@ class _ScaledPlanPainter extends CustomPainter {
           heightM: '1.40',
           sillHeightM: draggingKind == OpeningKind.porta ? '0.00' : '1.00',
         );
-        _drawOpening(canvas, f, tempOp, true);
+        _drawOpening(canvas, f, tempOp, true, hasPlanBg: hasPlanBg);
+        if (snapPreview!.snappedMagnet) {
+          final midM = snapPreview!.offsetM + snapPreview!.widthM * 0.5;
+          final badgeWorld = Point2D(
+            f.innerA.x + f.ux * midM + f.outX * (f.thicknessAtM(midM) + 0.34),
+            f.innerA.y + f.uy * midM + f.outY * (f.thicknessAtM(midM) + 0.34),
+          );
+          _paintTag(
+            canvas,
+            _toPx(badgeWorld),
+            snapPreview!.magnetLabel ?? 'Calamita',
+            const Color(0xFF0891B2),
+          );
+        }
       } else if (dragPointer != null) {
         canvas.drawCircle(
           dragPointer!,
@@ -2839,6 +3380,7 @@ class _ScaledPlanPainter extends CustomPainter {
     bool highlighted, {
     bool isPortafinestra = false,
     bool isSegmentPreview = false,
+    bool hasPlanBg = false,
   }) {
     final rawW = parseNumericMeasureM(op.widthM) ?? 0.8;
     final w = math.min(f.lengthM, math.max(0.05, rawW));
@@ -2855,9 +3397,12 @@ class _ScaledPlanPainter extends CustomPainter {
       ..lineTo(_toPx(oB).dx, _toPx(oB).dy)
       ..lineTo(_toPx(oA).dx, _toPx(oA).dy)
       ..close();
+    final fillColor = isSegmentPreview
+        ? const Color(0xFFF8FAFC)
+        : Colors.white;
     canvas.drawPath(
       clearQuad,
-      Paint()..color = isSegmentPreview ? const Color(0xFFF8FAFC) : Colors.white,
+      Paint()..color = hasPlanBg ? fillColor.withAlpha(110) : fillColor,
     );
 
     final baseColor = highlighted

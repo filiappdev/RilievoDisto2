@@ -8,11 +8,54 @@ import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
 import '../services/platform_capabilities.dart';
 
+class OpeningJambTemplate {
+  final String openingId;
+  final String label;
+  final OpeningJambProfile profile;
+
+  const OpeningJambTemplate({
+    required this.openingId,
+    required this.label,
+    required this.profile,
+  });
+}
+
+List<OpeningJambTemplate> collectJambTemplates(
+  InternalSurveyData? data, {
+  List<InternalRoom> fallbackRooms = const [],
+  String? excludeOpeningId,
+}) {
+  final rooms = (data != null && data.rooms.isNotEmpty)
+      ? data.rooms
+      : fallbackRooms;
+  final out = <OpeningJambTemplate>[];
+  for (final room in rooms) {
+    for (final wall in room.walls) {
+      for (final op in wall.openings) {
+        if (op.id == excludeOpeningId) continue;
+        final jp = op.jambProfile;
+        if (jp == null || !jp.isNotEmpty) continue;
+        if (jp.leftVertices.isEmpty && jp.rightVertices.isEmpty) continue;
+        out.add(
+          OpeningJambTemplate(
+            openingId: op.id,
+            label:
+                '${room.name} · ${wall.code} · ${op.label} (${jp.leftVertices.length}+${jp.rightVertices.length} pt)',
+            profile: jp,
+          ),
+        );
+      }
+    }
+  }
+  return out;
+}
+
 class OpeningJambGridModal extends StatefulWidget {
   final WallOpening opening;
   final String wallCode;
   final DistoModel distoModel;
   final bool isClosed;
+  final List<OpeningJambTemplate> availableTemplates;
 
   const OpeningJambGridModal({
     super.key,
@@ -20,6 +63,7 @@ class OpeningJambGridModal extends StatefulWidget {
     required this.wallCode,
     this.distoModel = DistoModel.d5,
     this.isClosed = false,
+    this.availableTemplates = const [],
   });
 
   @override
@@ -30,6 +74,9 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
   static const Color _leftColor = Color(0xFF2563EB);
   static const Color _rightColor = Color(0xFFEA580C);
   static const Color _spanColor = Color(0xFF0F766E);
+  static const Color _copyColor = Color(0xFF7C3AED);
+
+  static ({String label, OpeningJambProfile profile})? _copiedClipboard;
 
   final ImagePicker _picker = ImagePicker();
   late OpeningJambProfile _profile;
@@ -45,6 +92,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
   double _zoom = 1.0;
   Offset _panOffset = Offset.zero;
   bool _initialFitDone = false;
+  Size? _lastGridSize;
 
   // Multi-touch pinch-to-zoom / two-finger pan tracking
   final Map<int, Offset> _activePointers = {};
@@ -901,10 +949,387 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     }
   }
 
-  void _saveAndClose() {
-    Navigator.of(context).pop(
-      _profile.copyWith(notes: _notesCtrl.text.trim()),
+  OpeningJambProfile _cloneJambProfile(
+    OpeningJambProfile src, {
+    required bool keepMeasures,
+  }) {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    return OpeningJambProfile(
+      leftVertices: src.leftVertices
+          .map((p) => OpeningGridPoint(p.x, p.y))
+          .toList(),
+      rightVertices: src.rightVertices
+          .map((p) => OpeningGridPoint(p.x, p.y))
+          .toList(),
+      leftSegmentMeasures: keepMeasures
+          ? Map<String, String>.from(src.leftSegmentMeasures)
+          : const {},
+      rightSegmentMeasures: keepMeasures
+          ? Map<String, String>.from(src.rightSegmentMeasures)
+          : const {},
+      unit: src.unit,
+      crossSpans: [
+        for (int i = 0; i < src.crossSpans.length; i++)
+          OpeningCrossSpan(
+            id: 'cs_${now}_$i',
+            leftVertexIndex: src.crossSpans[i].leftVertexIndex,
+            rightVertexIndex: src.crossSpans[i].rightVertexIndex,
+            label: src.crossSpans[i].label,
+            measure: keepMeasures ? src.crossSpans[i].measure : '',
+            unit: src.crossSpans[i].unit,
+          ),
+      ],
+      notes: keepMeasures ? src.notes : '',
     );
+  }
+
+  void _applyCopiedProfile(
+    OpeningJambProfile src, {
+    required bool keepMeasures,
+    required String sourceLabel,
+  }) {
+    final cloned = _cloneJambProfile(src, keepMeasures: keepMeasures);
+    setState(() {
+      _profile = cloned;
+      _crossSpanMode = false;
+      _pendingCrossFirst = null;
+      if (keepMeasures && cloned.notes.isNotEmpty) {
+        _notesCtrl.text = cloned.notes;
+      } else if (!keepMeasures) {
+        _notesCtrl.text = '';
+      }
+    });
+    if (_lastGridSize != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _lastGridSize != null) {
+          _fitAllVertices(_lastGridSize!);
+        }
+      });
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          keepMeasures
+              ? 'Spalla "$sourceLabel" ricopiata con le misure: modifica solo i valori diversi.'
+              : 'Forma "$sourceLabel" ricopiata senza misure: inserisci i nuovi valori.',
+        ),
+      ),
+    );
+  }
+
+  void _mirrorSideToOpposite({
+    required bool fromLeft,
+    required bool keepMeasures,
+  }) {
+    final srcVerts = fromLeft ? _profile.leftVertices : _profile.rightVertices;
+    if (srcVerts.isEmpty) return;
+
+    double minX = srcVerts.first.x;
+    double maxX = srcVerts.first.x;
+    for (final p in srcVerts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+    }
+    final double mirrorAxis;
+    if ((fromLeft && maxX <= 0) || (!fromLeft && minX >= 0)) {
+      mirrorAxis = 0.0;
+    } else if (fromLeft) {
+      mirrorAxis = maxX + 2.0;
+    } else {
+      mirrorAxis = minX - 2.0;
+    }
+    final mirroredVerts = [
+      for (final p in srcVerts)
+        OpeningGridPoint((2 * mirrorAxis - p.x).roundToDouble(), p.y),
+    ];
+    final srcMeasures =
+        fromLeft ? _profile.leftSegmentMeasures : _profile.rightSegmentMeasures;
+    final nextMeasures =
+        keepMeasures ? Map<String, String>.from(srcMeasures) : <String, String>{};
+
+    setState(() {
+      _profile = fromLeft
+          ? _profile.copyWith(
+              rightVertices: mirroredVerts,
+              rightSegmentMeasures: nextMeasures,
+              crossSpans: const [],
+            )
+          : _profile.copyWith(
+              leftVertices: mirroredVerts,
+              leftSegmentMeasures: nextMeasures,
+              crossSpans: const [],
+            );
+      _activeIsLeft = !fromLeft;
+    });
+    if (_lastGridSize != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _lastGridSize != null) {
+          _fitAllVertices(_lastGridSize!);
+        }
+      });
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          fromLeft
+              ? 'Sagoma SX specchiata su DX (${mirroredVerts.length} vertici).'
+              : 'Sagoma DX specchiata su SX (${mirroredVerts.length} vertici).',
+        ),
+      ),
+    );
+  }
+
+  String _summarizeProfileMeasures(OpeningJambProfile jp) {
+    final sx = jp.leftSegmentMeasures.values
+        .where((v) => v.trim().isNotEmpty)
+        .take(3)
+        .join(', ');
+    final dx = jp.rightSegmentMeasures.values
+        .where((v) => v.trim().isNotEmpty)
+        .take(3)
+        .join(', ');
+    final parts = <String>[
+      if (sx.isNotEmpty) 'SX: $sx ${jp.unit}',
+      if (dx.isNotEmpty) 'DX: $dx ${jp.unit}',
+      if (jp.crossSpans.isNotEmpty) '${jp.crossSpans.length} luci',
+    ];
+    return parts.isEmpty ? 'Solo geometria (nessuna misura)' : parts.join(' · ');
+  }
+
+  Future<void> _openRicopiaSpallaSheet() async {
+    if (widget.isClosed) return;
+    bool keepMeasures = true;
+    final hasCurrent = _profile.leftVertices.isNotEmpty ||
+        _profile.rightVertices.isNotEmpty;
+    final canMirrorLeft = _profile.leftVertices.isNotEmpty;
+    final canMirrorRight = _profile.rightVertices.isNotEmpty;
+    final clipboard = _copiedClipboard;
+    final templates = widget.availableTemplates;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sCtx) => StatefulBuilder(
+        builder: (sCtx, setLocal) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sCtx).height * 0.78,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.copy_all, color: _copyColor, size: 22),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'RICOPIA SPALLA',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: _copyColor,
+                    title: const Text(
+                      'Mantieni anche le misure attuali',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      keepMeasures
+                          ? 'Copia forma + misure: poi tocchi e modifichi solo le quote diverse.'
+                          : 'Copia solo la forma della spalla con tutte le misure vuote.',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: keepMeasures,
+                    onChanged: (v) => setLocal(() => keepMeasures = v),
+                  ),
+                  const Divider(height: 16),
+                  if (hasCurrent)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _copyColor,
+                          side: const BorderSide(color: _copyColor),
+                        ),
+                        onPressed: () {
+                          _copiedClipboard = (
+                            label: '${widget.wallCode} · ${widget.opening.label}',
+                            profile: _cloneJambProfile(_profile,
+                                keepMeasures: true),
+                          );
+                          Navigator.of(sCtx).pop();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Spalla attuale copiata negli appunti: aprila in un\'altra luce e premi RICOPIA SPALLA.',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.content_copy, size: 17),
+                        label: const Text('Copia questa spalla negli appunti'),
+                      ),
+                    ),
+                  if (canMirrorLeft || canMirrorRight) ...[
+                    const Text(
+                      'Specchia lato opposto (stessa luce):',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (canMirrorLeft)
+                          FilledButton.tonalIcon(
+                            onPressed: () {
+                              Navigator.of(sCtx).pop();
+                              _mirrorSideToOpposite(
+                                fromLeft: true,
+                                keepMeasures: keepMeasures,
+                              );
+                            },
+                            icon: const Icon(Icons.flip, size: 16),
+                            label: const Text('Specchia SX -> DX'),
+                          ),
+                        if (canMirrorRight)
+                          FilledButton.tonalIcon(
+                            onPressed: () {
+                              Navigator.of(sCtx).pop();
+                              _mirrorSideToOpposite(
+                                fromLeft: false,
+                                keepMeasures: keepMeasures,
+                              );
+                            },
+                            icon: const Icon(Icons.flip, size: 16),
+                            label: const Text('Specchia DX -> SX'),
+                          ),
+                      ],
+                    ),
+                    const Divider(height: 18),
+                  ],
+                  if (clipboard != null) ...[
+                    const Text(
+                      'Appunti sessione:',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 4),
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        dense: true,
+                        leading:
+                            const Icon(Icons.content_paste, color: _copyColor),
+                        title: Text(
+                          'Incolla da ${clipboard.label}',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          '${clipboard.profile.leftVertices.length}+${clipboard.profile.rightVertices.length} pt · ${_summarizeProfileMeasures(clipboard.profile)}',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                        onTap: () {
+                          Navigator.of(sCtx).pop();
+                          _applyCopiedProfile(
+                            clipboard.profile,
+                            keepMeasures: keepMeasures,
+                            sourceLabel: clipboard.label,
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  if (templates.isNotEmpty) ...[
+                    const Text(
+                      'Spalle già disegnate nel rilievo:',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final tpl in templates)
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        child: ListTile(
+                          dense: true,
+                          leading:
+                              const Icon(Icons.grid_on, color: _copyColor),
+                          title: Text(
+                            tpl.label,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: Text(
+                            _summarizeProfileMeasures(tpl.profile),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          trailing:
+                              const Icon(Icons.arrow_forward_ios, size: 14),
+                          onTap: () {
+                            Navigator.of(sCtx).pop();
+                            _applyCopiedProfile(
+                              tpl.profile,
+                              keepMeasures: keepMeasures,
+                              sourceLabel: tpl.label,
+                            );
+                          },
+                        ),
+                      ),
+                  ] else if (clipboard == null &&
+                      !canMirrorLeft &&
+                      !canMirrorRight) ...[
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _copyColor.withAlpha(18),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: _copyColor.withAlpha(70)),
+                      ),
+                      child: const Text(
+                        'Nessun\'altra spalla ancora salvata in questo rilievo.\nDisegna la sagoma su una prima finestra/porta e premi Salva (o "Copia questa spalla"), poi potrai ricopiarla qui sulle aperture simili.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _saveAndClose() {
+    final finalized = _profile.copyWith(notes: _notesCtrl.text.trim());
+    if (finalized.isNotEmpty) {
+      _copiedClipboard = (
+        label: '${widget.wallCode} · ${widget.opening.label}',
+        profile: _cloneJambProfile(finalized, keepMeasures: true),
+      );
+    }
+    Navigator.of(context).pop(finalized);
   }
 
   @override
@@ -1091,6 +1516,22 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                               style: const TextStyle(fontSize: 11.5),
                             ),
                           ),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              backgroundColor: _copyColor.withAlpha(24),
+                              foregroundColor: _copyColor,
+                            ),
+                            onPressed: _openRicopiaSpallaSheet,
+                            icon: const Icon(Icons.copy_all, size: 15),
+                            label: const Text(
+                              'RICOPIA SPALLA',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
                           if (activeVerts.isNotEmpty)
                             TextButton.icon(
                               style: TextButton.styleFrom(
@@ -1156,6 +1597,7 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                   builder: (ctx, constraints) {
                     final size =
                         Size(constraints.maxWidth, constraints.maxHeight);
+                    _lastGridSize = size;
                     if (!_initialFitDone && size.width > 0 && size.height > 0) {
                       _initialFitDone = true;
                       if (_profile.leftVertices.isNotEmpty ||

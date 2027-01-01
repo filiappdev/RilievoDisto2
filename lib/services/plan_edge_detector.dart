@@ -1059,6 +1059,13 @@ class PlanSnapIndex {
     return out;
   }
 
+  /// Scans each polygon edge (normalized `[0..1]` image coordinates) for
+  /// doorway gaps (`porta`) and lighter parallel glazing stretches (`finestra`).
+  List<DetectedWallOpening> detectOpeningsAlongPolygon(
+    List<Point2D> vertsImg,
+  ) =>
+      _detectOpeningsAlongWalls(vertsImg);
+
   /// Scans each detected wall edge for doorway gaps (`porta`) and lighter
   /// parallel glazing stretches (`finestra`).
   List<DetectedWallOpening> _detectOpeningsAlongWalls(List<Point2D> vertsImg) {
@@ -1264,20 +1271,22 @@ String clearAutoScaledNote(String notes) {
 /// Estimates every other wall length (and recommended diagonals) proportionally
 /// from one measured reference wall [refWallIndex] of length [refLengthM].
 ///
-/// Uses [isotropicSize] (the exact canvas or image pixel size corresponding to
-/// `xPct`/`yPct`) so rectangular screens never distort horizontal vs vertical
-/// room proportions.
+/// Prefers normalized image coordinates (`imgU`/`imgV` * [photoImageSize]) when
+/// available so viewport aspect ratio, `Espandi`, window resizes, and
+/// cross-device `.zip` imports never distort room proportions.
 ({
   List<InternalWall> walls,
   List<RoomDiagonal> diagonals,
   int updatedWallsCount,
   int updatedDiagsCount,
   double pxPerMeter,
+  bool usedImageCoords,
 })? scaleRoomMeasuresFromReferenceWall({
   required InternalRoom room,
   required int refWallIndex,
   required double refLengthM,
   required Size isotropicSize,
+  Size? photoImageSize,
   bool onlyEmpty = true,
   bool includeDiagonals = true,
 }) {
@@ -1288,17 +1297,46 @@ String clearAutoScaledNote(String notes) {
       refWallIndex < 0 ||
       refWallIndex >= walls.length ||
       refWallIndex >= verts.length ||
-      refLengthM <= 0.05 ||
-      isotropicSize.width < 10.0 ||
-      isotropicSize.height < 10.0) {
+      refLengthM <= 0.05) {
     return null;
+  }
+
+  final allHaveImgCoords = verts.every((v) => v.hasImgCoords);
+  final usePhotoImgSpace = room.sketchMode == 'PHOTO' &&
+      allHaveImgCoords &&
+      photoImageSize != null &&
+      photoImageSize.width >= 10.0 &&
+      photoImageSize.height >= 10.0;
+
+  late final Size metricSize;
+  if (!usePhotoImgSpace) {
+    if (room.sketchMode == 'DRAW') {
+      // DRAW mode vertices are always stored in isotropic 1:1 (100x100) space.
+      metricSize = const Size(1000.0, 1000.0);
+    } else if (room.sketchAspectRatio != null &&
+        room.sketchAspectRatio!.isFinite &&
+        room.sketchAspectRatio! > 0.1) {
+      metricSize = Size(room.sketchAspectRatio! * 1000.0, 1000.0);
+    } else {
+      if (isotropicSize.width < 10.0 || isotropicSize.height < 10.0) {
+        return null;
+      }
+      metricSize = isotropicSize;
+    }
+  } else {
+    metricSize = photoImageSize;
   }
 
   double distPx(int iA, int iB) {
     final a = verts[iA];
     final b = verts[iB];
-    final dx = ((b.xPct - a.xPct) / 100.0) * isotropicSize.width;
-    final dy = ((b.yPct - a.yPct) / 100.0) * isotropicSize.height;
+    if (usePhotoImgSpace) {
+      final dx = (b.imgU! - a.imgU!) * photoImageSize.width;
+      final dy = (b.imgV! - a.imgV!) * photoImageSize.height;
+      return math.sqrt(dx * dx + dy * dy);
+    }
+    final dx = ((b.xPct - a.xPct) / 100.0) * metricSize.width;
+    final dy = ((b.yPct - a.yPct) / 100.0) * metricSize.height;
     return math.sqrt(dx * dx + dy * dy);
   }
 
@@ -1366,6 +1404,7 @@ String clearAutoScaledNote(String notes) {
     updatedWallsCount: updatedWalls,
     updatedDiagsCount: updatedDiags,
     pxPerMeter: pxPerMeter,
+    usedImageCoords: usePhotoImgSpace,
   );
 }
 

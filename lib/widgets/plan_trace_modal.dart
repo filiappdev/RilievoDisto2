@@ -176,6 +176,13 @@ class _PlanTraceFullscreenModalState extends State<_PlanTraceFullscreenModal> {
         panY: widget.sourcePanY,
       );
       _vertsImg = widget.room.sketchVertices.map((v) {
+        if (v.hasImgCoords) {
+          return (
+            id: v.id,
+            label: v.label,
+            imgPt: Point2D(v.imgU!, v.imgV!),
+          );
+        }
         final srcPx = Offset(
           (v.xPct / 100.0) * widget.sourceCanvasSize.width,
           (v.yPct / 100.0) * widget.sourceCanvasSize.height,
@@ -233,6 +240,13 @@ class _PlanTraceFullscreenModalState extends State<_PlanTraceFullscreenModal> {
 
     if (_vertsImg.isEmpty) {
       _vertsImg = widget.room.sketchVertices.map((v) {
+        if (v.hasImgCoords) {
+          return (
+            id: v.id,
+            label: v.label,
+            imgPt: Point2D(v.imgU!, v.imgV!),
+          );
+        }
         final srcPx = Offset(
           (v.xPct / 100.0) * widget.sourceCanvasSize.width,
           (v.yPct / 100.0) * widget.sourceCanvasSize.height,
@@ -653,16 +667,19 @@ class _PlanTraceFullscreenModalState extends State<_PlanTraceFullscreenModal> {
     );
 
     final outVerts = List.generate(_vertsImg.length, (i) {
-      final px = outMapper.imgToCanvas(_vertsImg[i].imgPt);
+      final imgPt = _vertsImg[i].imgPt;
+      final px = outMapper.imgToCanvas(imgPt);
       return RoomSketchVertex(
         id: _vertsImg[i].id,
         label: String.fromCharCode(65 + (i % 26)),
         xPct: ((px.dx / widget.sourceCanvasSize.width) * 100.0)
-            .clamp(2.0, 98.0)
+            .clamp(0.5, 99.5)
             .toDouble(),
         yPct: ((px.dy / widget.sourceCanvasSize.height) * 100.0)
-            .clamp(2.0, 98.0)
+            .clamp(0.5, 99.5)
             .toDouble(),
+        imgU: imgPt.x,
+        imgV: imgPt.y,
       );
     });
 

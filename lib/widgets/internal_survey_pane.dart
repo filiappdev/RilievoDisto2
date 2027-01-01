@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
+import '../services/crosshair_renderer.dart';
 import '../services/disto_ocr_service.dart';
 import '../services/internal_geometry.dart';
 import '../services/plan_edge_detector.dart';
@@ -57,6 +58,8 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
   bool _isReadingWallOcr = false;
   String? _readingDiagId;
   Size _sketchCanvasSize = const Size(360, 295);
+  Size? _photoImageSize;
+  String? _photoImageSizePath;
 
   @override
   void initState() {
@@ -229,10 +232,15 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       imageQuality: 90,
     );
     if (picked == null || !mounted) return;
+    _photoImageSize = null;
+    _photoImageSizePath = null;
     _updateRoom(
       room.copyWith(
         sketchMode: 'PHOTO',
         sketchPhotoPath: picked.path,
+        sketchVertices: room.sketchVertices
+            .map((v) => v.copyWith(clearImgCoords: true))
+            .toList(),
         photoZoom: 1.0,
         photoPanX: 0.0,
         photoPanY: 0.0,
@@ -432,7 +440,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
       if (nextRoom.sketchMode == 'PHOTO' &&
           parsedLen != null &&
           parsedLen > 0.05) {
-        _applyAutoScaleFromWall(
+        await _applyAutoScaleFromWall(
           nextRoom,
           wall.id,
           parsedLen,
@@ -447,38 +455,83 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
     }
   }
 
-  void _applyAutoScaleFromWall(
+  Future<void> _applyAutoScaleFromWall(
     InternalRoom room,
     String refWallId,
     double refLengthM, {
     required bool onlyEmpty,
     bool showToast = false,
-  }) {
+    String? nextActiveWallId,
+  }) async {
     final refIdx = room.walls.indexWhere((w) => w.id == refWallId);
     if (refIdx < 0) {
       _updateRoom(room);
       return;
     }
+
+    Size? imgSize = (room.sketchPhotoPath != null &&
+            room.sketchPhotoPath == _photoImageSizePath)
+        ? _photoImageSize
+        : null;
+    if (room.sketchMode == 'PHOTO' &&
+        imgSize == null &&
+        room.sketchPhotoPath != null &&
+        room.sketchPhotoPath!.isNotEmpty &&
+        File(room.sketchPhotoPath!).existsSync()) {
+      final decoded = await decodeFileUiImage(room.sketchPhotoPath!);
+      if (decoded != null) {
+        imgSize = Size(decoded.width.toDouble(), decoded.height.toDouble());
+        decoded.dispose();
+        if (mounted) {
+          _photoImageSize = imgSize;
+          _photoImageSizePath = room.sketchPhotoPath;
+        }
+      }
+    }
+    if (!mounted) return;
+
     final res = scaleRoomMeasuresFromReferenceWall(
       room: room,
       refWallIndex: refIdx,
       refLengthM: refLengthM,
       isotropicSize: _sketchCanvasSize,
+      photoImageSize: imgSize,
       onlyEmpty: onlyEmpty,
       includeDiagonals: true,
     );
     if (res == null ||
         (res.updatedWallsCount == 0 && res.updatedDiagsCount == 0)) {
-      _updateRoom(room);
+      if (nextActiveWallId != null) {
+        widget.onChangeInternalData(
+          widget.internalData.copyWith(
+            rooms: widget.internalData.rooms
+                .map((r) => r.id == room.id ? room : r)
+                .toList(),
+            activeWallId: nextActiveWallId,
+          ),
+        );
+      } else {
+        _updateRoom(room);
+      }
       return;
     }
-    _updateRoom(
-      room.copyWith(
-        walls: res.walls,
-        diagonals: res.diagonals,
-        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
-      ),
+    final scaledRoom = room.copyWith(
+      walls: res.walls,
+      diagonals: res.diagonals,
+      updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
     );
+    if (nextActiveWallId != null) {
+      widget.onChangeInternalData(
+        widget.internalData.copyWith(
+          rooms: widget.internalData.rooms
+              .map((r) => r.id == scaledRoom.id ? scaledRoom : r)
+              .toList(),
+          activeWallId: nextActiveWallId,
+        ),
+      );
+    } else {
+      _updateRoom(scaledRoom);
+    }
     if (showToast && mounted) {
       final refCode = room.walls[refIdx].code;
       final parts = <String>[];
@@ -496,10 +549,15 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
               : '${res.updatedDiagsCount} diagonali',
         );
       }
+      final warnImg = (room.sketchMode == 'PHOTO' &&
+              room.sketchPhotoPath != null &&
+              !res.usedImageCoords)
+          ? ' · posiziona i vertici sulla foto per proporzioni reali'
+          : ' · verifica col Disto';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Da $refCode (${refLengthM.toStringAsFixed(2)} m) stimati ${parts.join(" e ")} · verifica col Disto',
+            'Da $refCode (${refLengthM.toStringAsFixed(2)} m) stimati ${parts.join(" e ")}$warnImg',
           ),
         ),
       );
@@ -1172,6 +1230,9 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
   void _stepWall(InternalRoom room, InternalWall activeWall, int delta) {
     final idx = room.walls.indexWhere((w) => w.id == activeWall.id);
     if (idx < 0 || room.walls.isEmpty) return;
+    final nextIdx =
+        (idx + delta + room.walls.length) % room.walls.length;
+    final nextWallId = room.walls[nextIdx].id;
     // When moving forward from a measured wall in PHOTO mode, auto-fill remaining empty walls
     if (delta > 0 && room.sketchMode == 'PHOTO' && !widget.isClosed) {
       final refLen = parseNumericMeasureM(activeWall.totalLengthM);
@@ -1186,14 +1247,14 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             refLen,
             onlyEmpty: true,
             showToast: true,
+            nextActiveWallId: nextWallId,
           );
+          return;
         }
       }
     }
-    final nextIdx =
-        (idx + delta + room.walls.length) % room.walls.length;
     widget.onChangeInternalData(
-      widget.internalData.copyWith(activeWallId: room.walls[nextIdx].id),
+      widget.internalData.copyWith(activeWallId: nextWallId),
     );
   }
 
@@ -1596,9 +1657,15 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                 buildWallsFromSketchVertices(nextVerts, activeRoom.walls);
             final nextDiags = getRecommendedDiagonalsForVertices(
                 nextVerts, activeRoom.diagonals);
+            final aspect = activeRoom.sketchMode == 'DRAW'
+                ? 1.0
+                : (_sketchCanvasSize.height > 10
+                    ? _sketchCanvasSize.width / _sketchCanvasSize.height
+                    : activeRoom.sketchAspectRatio);
             _updateRoom(
               activeRoom.copyWith(
                 sketchVertices: nextVerts,
+                sketchAspectRatio: aspect,
                 walls: nextWalls,
                 diagonals: nextDiags,
                 updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
@@ -1618,18 +1685,30 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
               photoPanY: tf.panY,
             ),
           ),
-          onClearPhoto: () => _updateRoom(
-            activeRoom.copyWith(
-              clearSketchPhotoPath: true,
-              photoZoom: 1.0,
-              photoPanX: 0.0,
-              photoPanY: 0.0,
-            ),
-          ),
+          onClearPhoto: () {
+            _photoImageSize = null;
+            _photoImageSizePath = null;
+            _updateRoom(
+              activeRoom.copyWith(
+                clearSketchPhotoPath: true,
+                sketchVertices: activeRoom.sketchVertices
+                    .map((v) => v.copyWith(clearImgCoords: true))
+                    .toList(),
+                photoZoom: 1.0,
+                photoPanX: 0.0,
+                photoPanY: 0.0,
+              ),
+            );
+          },
           onCanvasSizeChanged: (sz) {
             if (_sketchCanvasSize != sz) {
               _sketchCanvasSize = sz;
             }
+          },
+          onPhotoImageSizeChanged: (imgSz) {
+            _photoImageSize = imgSz;
+            _photoImageSizePath =
+                imgSz != null ? activeRoom.sketchPhotoPath : null;
           },
           onApplyPlanTrace: (
             nextVerts,
@@ -1649,8 +1728,12 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
             }
             final nextDiags = getRecommendedDiagonalsForVertices(
                 nextVerts, activeRoom.diagonals);
+            final aspect = _sketchCanvasSize.height > 10
+                ? _sketchCanvasSize.width / _sketchCanvasSize.height
+                : activeRoom.sketchAspectRatio;
             final tracedRoom = activeRoom.copyWith(
               sketchVertices: nextVerts,
+              sketchAspectRatio: aspect,
               walls: nextWalls,
               diagonals: nextDiags,
               photoZoom: zoom ?? activeRoom.photoZoom,
@@ -1938,23 +2021,17 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                   ),
                 ],
               ),
-              if (activeRoom.sketchMode == 'PHOTO' && !widget.isClosed) ...[
+              if (!widget.isClosed &&
+                  activeRoom.walls.length >= 3 &&
+                  activeRoom.sketchVertices.length == activeRoom.walls.length) ...[
                 () {
                   final refLen = parseNumericMeasureM(activeWall.totalLengthM);
                   final estCount = activeRoom.walls
                       .where((w) => isAutoScaledNote(w.notes))
                       .length;
-                  final emptyCount = activeRoom.walls
-                      .where((w) =>
-                          w.id != activeWall.id &&
-                          w.totalLengthM.trim().isEmpty)
-                      .length;
                   if (refLen == null || refLen <= 0.05) {
                     return const SizedBox.shrink();
                   }
-                  final label = emptyCount > 0
-                      ? 'Calcola altri lati da ${activeWall.code} (${refLen.toStringAsFixed(2)} m)'
-                      : 'Ricalcola altri lati da ${activeWall.code} (${refLen.toStringAsFixed(2)} m)';
                   return Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Wrap(
@@ -1977,23 +2054,25 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                             showToast: true,
                           ),
                           icon: const Icon(Icons.straighten, size: 16),
-                          label: Text(
-                            label,
-                            style: const TextStyle(
+                          label: const Text(
+                            'LATI AUTOMATICI',
+                            style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w800,
+                              letterSpacing: 0.3,
                             ),
                           ),
                         ),
-                        if (estCount > 0)
-                          Text(
-                            '$estCount ${estCount == 1 ? "lato stimato" : "lati stimati"} (~) · da verificare',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF0E7490),
-                            ),
+                        Text(
+                          estCount > 0
+                              ? 'Da ${activeWall.code} (${refLen.toStringAsFixed(2)} m) · $estCount ${estCount == 1 ? "stimato" : "stimati"} (~)'
+                              : 'Calcola altri lati da ${activeWall.code} (${refLen.toStringAsFixed(2)} m)',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF0E7490),
                           ),
+                        ),
                       ],
                     ),
                   );
@@ -2485,6 +2564,7 @@ class _InternalSurveyPaneState extends State<InternalSurveyPane> {
                     context: context,
                     builder: (_) => ScaledPlanEditorModal(
                       room: activeRoom,
+                      allRooms: widget.internalData.rooms,
                       isClosed: widget.isClosed,
                       distoModel: widget.distoModel,
                       onSaveRoom: _updateRoom,
