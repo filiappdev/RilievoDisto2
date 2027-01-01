@@ -75,7 +75,7 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
             height: 36,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: const Color(0xFF445461),
+              color: Colors.white,
               border: Border.all(color: Colors.white70, width: 1.5),
               boxShadow: [
                 BoxShadow(
@@ -86,9 +86,10 @@ class SurveyAppBar extends StatelessWidget implements PreferredSizeWidget {
               ],
             ),
             clipBehavior: Clip.antiAlias,
+            padding: const EdgeInsets.all(1.5),
             child: Image.asset(
               'assets/app_icon.png',
-              fit: BoxFit.cover,
+              fit: BoxFit.contain,
               errorBuilder: (_, __, ___) => Container(
                 decoration: const BoxDecoration(
                   gradient: RadialGradient(

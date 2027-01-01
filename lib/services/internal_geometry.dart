@@ -3400,6 +3400,7 @@ class RoomStairGeometry {
   final Point2D arrowLeft;
   final Point2D arrowRight;
   final Point2D labelCenter;
+  final Point2D? cornerAnchor;
   final List<List<Point2D>> hitPolygons;
   final double widthM;
   final double treadDepthM;
@@ -3419,6 +3420,7 @@ class RoomStairGeometry {
     required this.arrowLeft,
     required this.arrowRight,
     required this.labelCenter,
+    this.cornerAnchor,
     required this.hitPolygons,
     required this.widthM,
     required this.treadDepthM,
@@ -3440,6 +3442,7 @@ class RoomStairGeometry {
       arrowLeft: fn(arrowLeft),
       arrowRight: fn(arrowRight),
       labelCenter: fn(labelCenter),
+      cornerAnchor: cornerAnchor != null ? fn(cornerAnchor!) : null,
       hitPolygons: hitPolygons.map((p) => p.map(fn).toList()).toList(),
       widthM: widthM,
       treadDepthM: treadDepthM,
@@ -3458,6 +3461,8 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
   final rawWidth = parseNumericMeasureM(stair.widthM) ?? 0.90;
   final width = rawWidth.clamp(0.30, 5.00).toDouble();
   final totalTreads = stair.treadCount.clamp(1, 100);
+  final isMirroredCorner =
+      stair.mirrored && stair.shape != StairShape.straight;
 
   final rad = (stair.rotationDeg * math.pi) / 180.0;
   final cosA = math.cos(rad);
@@ -3468,7 +3473,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
   Point2D transformPt(Point2D p) {
     double lx = p.x - cx;
     final ly = p.y - cy;
-    if (stair.mirrored && stair.shape == StairShape.lShape) {
+    if (isMirroredCorner) {
       lx = -lx;
     }
     return Point2D(
@@ -3483,6 +3488,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
   List<Point2D> rawWalk;
   List<List<Point2D>> rawHits;
   Point2D rawLabelCenter;
+  Point2D? rawCornerAnchor;
   int n1;
   int n2;
   double bboxW;
@@ -3505,6 +3511,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
     ];
     rawHits = [rawOuter];
     rawLanding = null;
+    rawCornerAnchor = Point2D(0, 0);
 
     for (int k = 1; k < totalTreads; k++) {
       final y = k * treadDepth;
@@ -3518,7 +3525,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
       Point2D(width / 2.0, endY),
     ];
     rawLabelCenter = Point2D(width / 2.0, length / 2.0);
-  } else {
+  } else if (stair.shape == StairShape.lShape) {
     n1 = totalTreads <= 1
         ? 1
         : stair.firstFlightTreads.clamp(1, totalTreads - 1);
@@ -3537,6 +3544,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
     final cornerOuter = Point2D(0, yCorner);
     final cornerInner = Point2D(width, width);
     final f2StartOut = Point2D(width * (1.0 - cosPhi), width * (1.0 - sinPhi));
+    rawCornerAnchor = cornerOuter;
 
     rawLanding = [
       cornerOuter,
@@ -3580,7 +3588,6 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
       ];
     }
 
-    // Compute bounding center from raw outer polygon
     double minX = rawOuter.first.x, maxX = rawOuter.first.x;
     double minY = rawOuter.first.y, maxY = rawOuter.first.y;
     for (final p in rawOuter) {
@@ -3618,26 +3625,125 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
         : Point2D(width / 2.0, width * 0.25);
     rawWalk = [startPt, cornerPt, endPt];
     rawLabelCenter = cornerPt;
+  } else {
+    // U-shaped stair: Flight 1 outer edge along x=0, landing back edge angled by
+    // turnAngleDeg (so oblique corner walls A and B both sit flush simultaneously),
+    // and return Flight 2 going back down parallel to Flight 1 with small stairwell gap.
+    n1 = totalTreads <= 1
+        ? 1
+        : stair.firstFlightTreads.clamp(1, totalTreads - 1);
+    n2 = math.max(0, totalTreads - n1);
+    final l1 = n1 * treadDepth;
+    final l2 = n2 * treadDepth;
+    const gap = 0.08;
+    final totalW = width * 2.0 + gap;
+
+    final turnDeg = stair.turnAngleDeg.clamp(35.0, 145.0);
+    final phi = (turnDeg * math.pi) / 180.0;
+    final sinPhi = math.sin(phi);
+    final cosPhi = math.cos(phi);
+    // Direction of the landing back edge going from x=0 across toward x=totalW
+    final backDirX = sinPhi;
+    final backDirY = -cosPhi;
+    final slope = backDirX.abs() > 1e-4 ? (backDirY / backDirX) : 0.0;
+
+    // Place cornerOuter at (0, 0); compute landing front boundary so landing depth is >= width
+    final backYAt0 = 0.0;
+    final backYAtTotalW = totalW * slope;
+    final frontY = math.max(backYAt0, backYAtTotalW) + width;
+    final f1EndY = frontY + l1;
+    final f2EndY = frontY + l2;
+    final cornerOuter = Point2D(0, backYAt0);
+    final backFar = Point2D(totalW, backYAtTotalW);
+    rawCornerAnchor = cornerOuter;
+
+    rawLanding = [
+      cornerOuter,
+      backFar,
+      Point2D(totalW, frontY),
+      Point2D(0, frontY),
+    ];
+
+    final flight1Rect = [
+      Point2D(0, frontY),
+      Point2D(width, frontY),
+      Point2D(width, f1EndY),
+      Point2D(0, f1EndY),
+    ];
+    rawHits = [rawLanding, flight1Rect];
+
+    if (n2 > 0) {
+      rawOuter = [
+        cornerOuter,
+        backFar,
+        Point2D(totalW, f2EndY),
+        Point2D(width + gap, f2EndY),
+        Point2D(width + gap, frontY),
+        Point2D(width, frontY),
+        Point2D(width, f1EndY),
+        Point2D(0, f1EndY),
+      ];
+      rawHits.add([
+        Point2D(width + gap, frontY),
+        Point2D(totalW, frontY),
+        Point2D(totalW, f2EndY),
+        Point2D(width + gap, f2EndY),
+      ]);
+    } else {
+      rawOuter = [
+        cornerOuter,
+        backFar,
+        Point2D(totalW, frontY),
+        Point2D(width, frontY),
+        Point2D(width, f1EndY),
+        Point2D(0, f1EndY),
+      ];
+    }
+
+    double minX = rawOuter.first.x, maxX = rawOuter.first.x;
+    double minY = rawOuter.first.y, maxY = rawOuter.first.y;
+    for (final p in rawOuter) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    bboxW = math.max(0.1, maxX - minX);
+    bboxH = math.max(0.1, maxY - minY);
+    cx = (minX + maxX) / 2.0;
+    cy = (minY + maxY) / 2.0;
+
+    for (int k = 0; k < n1; k++) {
+      final y = frontY + k * treadDepth;
+      rawTreads.add((Point2D(0, y), Point2D(width, y)));
+    }
+    for (int k = 0; k < n2; k++) {
+      final y = frontY + k * treadDepth;
+      rawTreads.add((Point2D(width + gap, y), Point2D(totalW, y)));
+    }
+
+    final startPt = Point2D(width / 2.0, f1EndY - 0.5 * treadDepth);
+    final midLand1 = Point2D(width / 2.0, frontY - width * 0.45);
+    final midLand2 = Point2D(width + gap + width / 2.0, frontY - width * 0.45);
+    final endPt = n2 > 0
+        ? Point2D(width + gap + width / 2.0, f2EndY - 0.25 * treadDepth)
+        : midLand2;
+    rawWalk = [startPt, midLand1, midLand2, endPt];
+    rawLabelCenter = Point2D(totalW / 2.0, frontY - width * 0.45);
   }
 
   final outer = rawOuter.map(transformPt).toList();
-  final outerFinal = (stair.mirrored && stair.shape == StairShape.lShape)
-      ? outer.reversed.toList()
-      : outer;
+  final outerFinal = isMirroredCorner ? outer.reversed.toList() : outer;
   final landing = rawLanding?.map(transformPt).toList();
   final landingFinal =
-      (landing != null && stair.mirrored && stair.shape == StairShape.lShape)
-          ? landing.reversed.toList()
-          : landing;
+      (landing != null && isMirroredCorner) ? landing.reversed.toList() : landing;
   final treadLines = rawTreads
       .map((seg) => (transformPt(seg.$1), transformPt(seg.$2)))
       .toList();
   final walkLine = rawWalk.map(transformPt).toList();
   final hits = rawHits.map((poly) {
     final tp = poly.map(transformPt).toList();
-    return (stair.mirrored && stair.shape == StairShape.lShape)
-        ? tp.reversed.toList()
-        : tp;
+    return isMirroredCorner ? tp.reversed.toList() : tp;
   }).toList();
 
   final tip = walkLine.last;
@@ -3671,6 +3777,7 @@ RoomStairGeometry computeRoomStairGeometry(RoomStair stair) {
     arrowLeft: arrowLeft,
     arrowRight: arrowRight,
     labelCenter: transformPt(rawLabelCenter),
+    cornerAnchor: rawCornerAnchor != null ? transformPt(rawCornerAnchor) : null,
     hitPolygons: hits,
     widthM: width,
     treadDepthM: treadDepth,
@@ -3689,5 +3796,155 @@ bool hitTestRoomStair(Point2D worldPt, RoomStair stair) {
   }
   return false;
 }
+
+/// Result of snapping an L- or U-shaped stair flush into a two-wall room corner.
+class RoomCornerStairSnap {
+  final int wallIndexA;
+  final int wallIndexB;
+  final Point2D cornerPt;
+  final Point2D snappedCenterPt;
+  final double rotationDeg;
+  final double turnAngleDeg;
+  final double cornerAngleDeg;
+  final bool mirrored;
+
+  const RoomCornerStairSnap({
+    required this.wallIndexA,
+    required this.wallIndexB,
+    required this.cornerPt,
+    required this.snappedCenterPt,
+    required this.rotationDeg,
+    required this.turnAngleDeg,
+    required this.cornerAngleDeg,
+    required this.mirrored,
+  });
+}
+
+/// Exact interior corner angle (degrees, 0..180) between adjacent room walls
+/// [wallIndexA] (ending at the corner) and [wallIndexB] (starting at the corner).
+double computeRoomCornerAngleDeg(
+  List<OutwardWallFrame> frames,
+  int wallIndexA,
+  int wallIndexB,
+) {
+  if (wallIndexA < 0 ||
+      wallIndexA >= frames.length ||
+      wallIndexB < 0 ||
+      wallIndexB >= frames.length) {
+    return 90.0;
+  }
+  final fA = frames[wallIndexA];
+  final fB = frames[wallIndexB];
+  // Vectors pointing away from the shared corner vertex along each wall
+  final uAx = -fA.ux;
+  final uAy = -fA.uy;
+  final uBx = fB.ux;
+  final uBy = fB.uy;
+  final dot = (uAx * uBx + uAy * uBy).clamp(-1.0, 1.0).toDouble();
+  final cross = (uAx * uBy - uAy * uBx).abs();
+  return (math.atan2(cross, dot) * 180.0) / math.pi;
+}
+
+/// Aligns [stair] flush against BOTH adjacent inner wall faces at corner
+/// ([wallIndexA], [wallIndexB]). When [swapFlights] is true, Flight 1 runs along
+/// wall B instead of wall A.
+RoomCornerStairSnap? solveStairCornerSnap({
+  required RoomStair stair,
+  required List<OutwardWallFrame> frames,
+  required int wallIndexA,
+  required int wallIndexB,
+  bool swapFlights = false,
+}) {
+  if (frames.length < 2 ||
+      wallIndexA < 0 ||
+      wallIndexA >= frames.length ||
+      wallIndexB < 0 ||
+      wallIndexB >= frames.length) {
+    return null;
+  }
+  final fA = frames[wallIndexA];
+  final fB = frames[wallIndexB];
+  final corner = Point2D(
+    (fA.innerB.x + fB.innerA.x) * 0.5,
+    (fA.innerB.y + fB.innerA.y) * 0.5,
+  );
+  // Directions pointing along each wall away from the corner vertex
+  final uAx = -fA.ux;
+  final uAy = -fA.uy;
+  final uBx = fB.ux;
+  final uBy = fB.uy;
+
+  final cornerAngleDeg = computeRoomCornerAngleDeg(frames, wallIndexA, wallIndexB);
+  final turnAngleDeg = (180.0 - cornerAngleDeg).clamp(35.0, 145.0).toDouble();
+
+  final targetD1x = swapFlights ? uBx : uAx;
+  final targetD1y = swapFlights ? uBy : uAy;
+  // Local outer wall edge of Flight 1 is (0, +1); after rotation R(theta):
+  // (-sin(theta), cos(theta)) == (targetD1x, targetD1y)
+  double rotDeg = (math.atan2(-targetD1x, targetD1y) * 180.0 / math.pi) % 360.0;
+  if (rotDeg < 0) rotDeg += 360.0;
+
+  final phi = (turnAngleDeg * math.pi) / 180.0;
+  final sinPhi = math.sin(phi);
+  final cosPhi = math.cos(phi);
+  final rad = rotDeg * math.pi / 180.0;
+  final cosR = math.cos(rad);
+  final sinR = math.sin(rad);
+  final otherUx = swapFlights ? uAx : uBx;
+  final otherUy = swapFlights ? uAy : uBy;
+
+  double bestScore = double.infinity;
+  RoomCornerStairSnap? bestSnap;
+
+  for (final mir in [false, true]) {
+    final cand = stair.copyWith(
+      xM: 0.0,
+      yM: 0.0,
+      rotationDeg: rotDeg,
+      turnAngleDeg: turnAngleDeg,
+      mirrored: mir,
+    );
+    final probe = computeRoomStairGeometry(cand);
+    final anchor = probe.cornerAnchor;
+    if (anchor == null) continue;
+
+    final center = Point2D(corner.x - anchor.x, corner.y - anchor.y);
+
+    // Direction of the second outer edge in world space
+    final locD2x = mir ? -sinPhi : sinPhi;
+    final locD2y = -cosPhi;
+    final wD2x = locD2x * cosR - locD2y * sinR;
+    final wD2y = locD2x * sinR + locD2y * cosR;
+    final dirErr = 1.0 - (wD2x * otherUx + wD2y * otherUy);
+
+    // Measure any protrusion outside either wall face (positive means inside room)
+    double penalty = dirErr * 5.0;
+    for (final v in probe.outerPolygon) {
+      final wx = center.x + v.x;
+      final wy = center.y + v.y;
+      final dInA = (wx - fA.innerB.x) * fA.inX + (wy - fA.innerB.y) * fA.inY;
+      final dInB = (wx - fB.innerA.x) * fB.inX + (wy - fB.innerA.y) * fB.inY;
+      if (dInA < -0.02) penalty += (-dInA) * 4.0;
+      if (dInB < -0.02) penalty += (-dInB) * 4.0;
+    }
+
+    if (penalty < bestScore) {
+      bestScore = penalty;
+      bestSnap = RoomCornerStairSnap(
+        wallIndexA: wallIndexA,
+        wallIndexB: wallIndexB,
+        cornerPt: corner,
+        snappedCenterPt: center,
+        rotationDeg: rotDeg,
+        turnAngleDeg: turnAngleDeg,
+        cornerAngleDeg: cornerAngleDeg,
+        mirrored: mir,
+      );
+    }
+  }
+
+  return bestSnap;
+}
+
 
 

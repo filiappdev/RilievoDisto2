@@ -47,9 +47,19 @@ enum OpeningSwingSide { inward, outward }
 
 enum StairShape {
   straight,
-  lShape;
+  lShape,
+  uShape;
 
-  String get label => this == StairShape.lShape ? 'Ad L' : 'Diritta';
+  String get label {
+    switch (this) {
+      case StairShape.straight:
+        return 'Diritta';
+      case StairShape.lShape:
+        return 'Ad L';
+      case StairShape.uShape:
+        return 'Ad U';
+    }
+  }
 }
 
 enum ExportFormat { xlsx, csv, json, python, zip, dxf }
@@ -942,7 +952,9 @@ class RoomStair {
   Map<String, dynamic> toJson() => {
         'id': id,
         'label': label,
-        'shape': shape == StairShape.lShape ? 'lShape' : 'straight',
+        'shape': shape == StairShape.lShape
+            ? 'lShape'
+            : (shape == StairShape.uShape ? 'uShape' : 'straight'),
         'xM': xM,
         'yM': yM,
         'rotationDeg': rotationDeg,
@@ -960,11 +972,14 @@ class RoomStair {
     final safeCount = count < 1 ? 1 : count;
     final rawFirst = (json['firstFlightTreads'] as num?)?.toInt() ??
         (safeCount / 2).ceil();
+    final parsedShape = shapeStr == 'lShape'
+        ? StairShape.lShape
+        : (shapeStr == 'uShape' ? StairShape.uShape : StairShape.straight);
     return RoomStair(
       id: json['id'] as String? ??
           'st_${DateTime.now().millisecondsSinceEpoch}',
       label: json['label'] as String? ?? 'S1',
-      shape: shapeStr == 'lShape' ? StairShape.lShape : StairShape.straight,
+      shape: parsedShape,
       xM: (json['xM'] as num?)?.toDouble() ?? 0.0,
       yM: (json['yM'] as num?)?.toDouble() ?? 0.0,
       rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0.0,

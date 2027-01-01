@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/survey_models.dart';
@@ -36,7 +37,21 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
   bool _activeIsLeft = true;
   bool _prependMode = false;
   bool _crossSpanMode = false;
+  bool _panMode = false;
   ({bool isLeft, int index})? _pendingCrossFirst;
+
+  // Viewport zoom / pan state (stable origin — adding points never shifts/jumps the grid)
+  double _zoom = 1.0;
+  Offset _panOffset = Offset.zero;
+  bool _initialFitDone = false;
+
+  // Multi-touch pinch-to-zoom / two-finger pan tracking
+  final Map<int, Offset> _activePointers = {};
+  double? _pinchStartDist;
+  double? _pinchStartZoom;
+  Offset? _pinchStartMid;
+  Offset? _pinchStartPan;
+  Offset? _singlePanLast;
 
   // Interactive pointer / loupe / long-press state
   Offset? _pointerDownLocal;
@@ -73,6 +88,11 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     _deleteTimer = null;
   }
 
+  double _baseCellPx(Size size) {
+    final minDim = math.max(120.0, math.min(size.width, size.height));
+    return (minDim / 13.5).clamp(22.0, 44.0).toDouble();
+  }
+
   ({
     int minGx,
     int maxGx,
@@ -81,27 +101,80 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
     double cellPx,
     Offset centerPx,
   }) _computeGridMetrics(Size size) {
-    int minGx = -6, maxGx = 6, minGy = -7, maxGy = 7;
-    for (final p in [..._profile.leftVertices, ..._profile.rightVertices]) {
-      minGx = math.min(minGx, p.x.floor() - 2);
-      maxGx = math.max(maxGx, p.x.ceil() + 2);
-      minGy = math.min(minGy, p.y.floor() - 2);
-      maxGy = math.max(maxGy, p.y.ceil() + 2);
-    }
-    final spanX = math.max(6, maxGx - minGx);
-    final spanY = math.max(6, maxGy - minGy);
-    final cellPx = math.min(
-      (size.width - 36.0) / spanX,
-      (size.height - 68.0) / spanY,
+    final cellPx =
+        (_baseCellPx(size) * _zoom).clamp(7.0, 180.0).toDouble();
+    final originPx = Offset(
+      size.width * 0.5 + _panOffset.dx,
+      size.height * 0.5 + _panOffset.dy,
     );
+    final minGx = ((0.0 - originPx.dx) / cellPx).floor() - 1;
+    final maxGx = ((size.width - originPx.dx) / cellPx).ceil() + 1;
+    final minGy = ((0.0 - originPx.dy) / cellPx).floor() - 1;
+    final maxGy = ((size.height - originPx.dy) / cellPx).ceil() + 1;
     return (
       minGx: minGx,
       maxGx: maxGx,
       minGy: minGy,
       maxGy: maxGy,
-      cellPx: math.max(12.0, cellPx),
-      centerPx: Offset(size.width * 0.5, size.height * 0.5),
+      cellPx: cellPx,
+      centerPx: originPx,
     );
+  }
+
+  void _fitAllVertices(Size size) {
+    final allPts = [..._profile.leftVertices, ..._profile.rightVertices];
+    final baseCell = _baseCellPx(size);
+    if (allPts.isEmpty) {
+      setState(() {
+        _zoom = 1.0;
+        _panOffset = Offset.zero;
+      });
+      return;
+    }
+    double minX = allPts.first.x, maxX = allPts.first.x;
+    double minY = allPts.first.y, maxY = allPts.first.y;
+    for (final p in allPts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    final spanX = math.max(8.0, (maxX - minX) + 4.0);
+    final spanY = math.max(8.0, (maxY - minY) + 5.0);
+    final targetCell = math.min(
+      math.max(40.0, size.width - 44.0) / spanX,
+      math.max(40.0, size.height - 88.0) / spanY,
+    );
+    final nextZoom = (targetCell / baseCell).clamp(0.25, 3.0).toDouble();
+    final effCell = (baseCell * nextZoom).clamp(7.0, 180.0).toDouble();
+    final midX = (minX + maxX) * 0.5;
+    final midY = (minY + maxY) * 0.5;
+    setState(() {
+      _zoom = nextZoom;
+      _panOffset = Offset(-midX * effCell, -midY * effCell);
+    });
+  }
+
+  void _zoomAround(Offset focalPx, Size size, double factor) {
+    final baseCell = _baseCellPx(size);
+    final oldCell = (baseCell * _zoom).clamp(7.0, 180.0).toDouble();
+    final nextZoom = (_zoom * factor).clamp(0.25, 4.5).toDouble();
+    final newCell = (baseCell * nextZoom).clamp(7.0, 180.0).toDouble();
+    final oldOrigin = Offset(
+      size.width * 0.5 + _panOffset.dx,
+      size.height * 0.5 + _panOffset.dy,
+    );
+    final worldX = (focalPx.dx - oldOrigin.dx) / oldCell;
+    final worldY = (focalPx.dy - oldOrigin.dy) / oldCell;
+    final newOriginX = focalPx.dx - worldX * newCell;
+    final newOriginY = focalPx.dy - worldY * newCell;
+    setState(() {
+      _zoom = nextZoom;
+      _panOffset = Offset(
+        newOriginX - size.width * 0.5,
+        newOriginY - size.height * 0.5,
+      );
+    });
   }
 
   Offset _gridToPx(
@@ -115,11 +188,9 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
       Offset centerPx,
     }) g,
   ) {
-    final midGx = (g.minGx + g.maxGx) * 0.5;
-    final midGy = (g.minGy + g.maxGy) * 0.5;
     return Offset(
-      g.centerPx.dx + (pt.x - midGx) * g.cellPx,
-      g.centerPx.dy + (pt.y - midGy) * g.cellPx,
+      g.centerPx.dx + pt.x * g.cellPx,
+      g.centerPx.dy + pt.y * g.cellPx,
     );
   }
 
@@ -134,16 +205,8 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
       Offset centerPx,
     }) g,
   ) {
-    final midGx = (g.minGx + g.maxGx) * 0.5;
-    final midGy = (g.minGy + g.maxGy) * 0.5;
-    final gx = ((localPx.dx - g.centerPx.dx) / g.cellPx + midGx)
-        .round()
-        .clamp(g.minGx, g.maxGx)
-        .toDouble();
-    final gy = ((localPx.dy - g.centerPx.dy) / g.cellPx + midGy)
-        .round()
-        .clamp(g.minGy, g.maxGy)
-        .toDouble();
+    final gx = ((localPx.dx - g.centerPx.dx) / g.cellPx).roundToDouble();
+    final gy = ((localPx.dy - g.centerPx.dy) / g.cellPx).roundToDouble();
     return OpeningGridPoint(gx, gy);
   }
 
@@ -1082,17 +1145,64 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                 ),
               ),
 
-              // Squared grid interactive area
+              // Infinite full-bleed squared grid with zoom, pan & pinch
               Expanded(
                 child: LayoutBuilder(
                   builder: (ctx, constraints) {
                     final size =
                         Size(constraints.maxWidth, constraints.maxHeight);
+                    if (!_initialFitDone && size.width > 0 && size.height > 0) {
+                      _initialFitDone = true;
+                      if (_profile.leftVertices.isNotEmpty ||
+                          _profile.rightVertices.isNotEmpty) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _fitAllVertices(size);
+                        });
+                      }
+                    }
                     final g = _computeGridMetrics(size);
 
                     return Listener(
                       behavior: HitTestBehavior.opaque,
+                      onPointerSignal: (signal) {
+                        if (signal is PointerScrollEvent) {
+                          final factor = signal.scrollDelta.dy < 0 ? 1.16 : 0.86;
+                          _zoomAround(signal.localPosition, size, factor);
+                        }
+                      },
                       onPointerDown: (ev) {
+                        _activePointers[ev.pointer] = ev.localPosition;
+                        if (_activePointers.length >= 2) {
+                          _cancelTimers();
+                          final pts = _activePointers.values.toList();
+                          _pinchStartDist =
+                              math.max(12.0, (pts[0] - pts[1]).distance);
+                          _pinchStartZoom = _zoom;
+                          _pinchStartMid = Offset(
+                            (pts[0].dx + pts[1].dx) * 0.5,
+                            (pts[0].dy + pts[1].dy) * 0.5,
+                          );
+                          _pinchStartPan = _panOffset;
+                          _singlePanLast = null;
+                          _pointerMoved = false;
+                          _deletedByLongPress = false;
+                          setState(() {
+                            _dragVertex = null;
+                            _placingWithLoupe = false;
+                            _loupePointerLocal = null;
+                            _loupeSnappedGrid = null;
+                            _pendingSegmentTap = null;
+                            _pendingCrossTap = null;
+                            _pointerDownLocal = null;
+                          });
+                          return;
+                        }
+
+                        if (_panMode) {
+                          _singlePanLast = ev.localPosition;
+                          return;
+                        }
+
                         if (widget.isClosed) {
                           final crossHit =
                               _hitTestCrossSpan(ev.localPosition, g);
@@ -1103,6 +1213,8 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                                     '${crossHit.label}: ${crossHit.measure} ${crossHit.unit}'),
                               ),
                             );
+                          } else {
+                            _singlePanLast = ev.localPosition;
                           }
                           return;
                         }
@@ -1168,8 +1280,67 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                         );
                       },
                       onPointerMove: (ev) {
+                        if (_activePointers.containsKey(ev.pointer)) {
+                          _activePointers[ev.pointer] = ev.localPosition;
+                        }
+                        // 2-finger pinch-to-zoom & pan
+                        if (_activePointers.length >= 2 &&
+                            _pinchStartDist != null &&
+                            _pinchStartZoom != null &&
+                            _pinchStartMid != null &&
+                            _pinchStartPan != null) {
+                          final pts = _activePointers.values.toList();
+                          final curDist =
+                              math.max(12.0, (pts[0] - pts[1]).distance);
+                          final curMid = Offset(
+                            (pts[0].dx + pts[1].dx) * 0.5,
+                            (pts[0].dy + pts[1].dy) * 0.5,
+                          );
+                          final baseCell = _baseCellPx(size);
+                          final oldCell = (baseCell * _pinchStartZoom!)
+                              .clamp(7.0, 180.0)
+                              .toDouble();
+                          final nextZoom = (_pinchStartZoom! *
+                                  (curDist / _pinchStartDist!))
+                              .clamp(0.25, 4.5)
+                              .toDouble();
+                          final newCell = (baseCell * nextZoom)
+                              .clamp(7.0, 180.0)
+                              .toDouble();
+                          final oldOrigin = Offset(
+                            size.width * 0.5 + _pinchStartPan!.dx,
+                            size.height * 0.5 + _pinchStartPan!.dy,
+                          );
+                          final worldX =
+                              (_pinchStartMid!.dx - oldOrigin.dx) / oldCell;
+                          final worldY =
+                              (_pinchStartMid!.dy - oldOrigin.dy) / oldCell;
+                          setState(() {
+                            _zoom = nextZoom;
+                            _panOffset = Offset(
+                              curMid.dx - worldX * newCell - size.width * 0.5,
+                              curMid.dy - worldY * newCell - size.height * 0.5,
+                            );
+                          });
+                          return;
+                        }
+
+                        if (_pinchStartDist != null) {
+                          return;
+                        }
+
+                        if (_singlePanLast != null) {
+                          final delta = ev.localPosition - _singlePanLast!;
+                          setState(() {
+                            _panOffset += delta;
+                            _singlePanLast = ev.localPosition;
+                          });
+                          return;
+                        }
+
                         if (widget.isClosed ||
                             _crossSpanMode ||
+                            _panMode ||
                             _deletedByLongPress) {
                           return;
                         }
@@ -1208,13 +1379,34 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                         }
                       },
                       onPointerUp: (ev) {
+                        final wasPinchGesture =
+                            _activePointers.length >= 2 ||
+                                _pinchStartDist != null;
+                        _activePointers.remove(ev.pointer);
+                        if (_activePointers.isEmpty) {
+                          _pinchStartDist = null;
+                          _pinchStartZoom = null;
+                          _pinchStartMid = null;
+                          _pinchStartPan = null;
+                        }
+                        if (_singlePanLast != null) {
+                          _singlePanLast = null;
+                          return;
+                        }
+                        if (wasPinchGesture) {
+                          _cancelTimers();
+                          _pointerDownLocal = null;
+                          _pointerMoved = false;
+                          return;
+                        }
+
                         _cancelTimers();
                         if (_deletedByLongPress) {
                           _deletedByLongPress = false;
                           _pointerDownLocal = null;
                           return;
                         }
-                        if (widget.isClosed || _crossSpanMode) {
+                        if (widget.isClosed || _crossSpanMode || _panMode) {
                           _pointerDownLocal = null;
                           return;
                         }
@@ -1277,7 +1469,15 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                         }
                         _pointerDownLocal = null;
                       },
-                      onPointerCancel: (_) {
+                      onPointerCancel: (ev) {
+                        _activePointers.remove(ev.pointer);
+                        if (_activePointers.isEmpty) {
+                          _pinchStartDist = null;
+                          _pinchStartZoom = null;
+                          _pinchStartMid = null;
+                          _pinchStartPan = null;
+                        }
+                        _singlePanLast = null;
                         _cancelTimers();
                         setState(() {
                           _dragVertex = null;
@@ -1292,33 +1492,36 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          CustomPaint(
-                            painter: _JambGridPainter(
-                              profile: _profile,
-                              activeIsLeft: _activeIsLeft,
-                              prependMode: _prependMode,
-                              minGx: g.minGx,
-                              maxGx: g.maxGx,
-                              minGy: g.minGy,
-                              maxGy: g.maxGy,
-                              cellPx: g.cellPx,
-                              centerPx: g.centerPx,
-                              pendingCrossFirst: _pendingCrossFirst,
-                              previewGridPoint:
-                                  _placingWithLoupe ? _loupeSnappedGrid : null,
-                              loupePointer: _loupePointerLocal,
-                              loupeSnapped: _loupeSnappedGrid,
-                              loupeColor:
-                                  (_dragVertex?.isLeft ?? _activeIsLeft)
-                                      ? _leftColor
-                                      : _rightColor,
-                              loupeLabel: _dragVertex != null
-                                  ? 'P${_dragVertex!.index + 1}'
-                                  : (_prependMode && activeVerts.isNotEmpty
-                                      ? 'Monte'
-                                      : 'P${activeVerts.length + 1}'),
+                          ClipRect(
+                            child: CustomPaint(
+                              painter: _JambGridPainter(
+                                profile: _profile,
+                                activeIsLeft: _activeIsLeft,
+                                prependMode: _prependMode,
+                                minGx: g.minGx,
+                                maxGx: g.maxGx,
+                                minGy: g.minGy,
+                                maxGy: g.maxGy,
+                                cellPx: g.cellPx,
+                                centerPx: g.centerPx,
+                                pendingCrossFirst: _pendingCrossFirst,
+                                previewGridPoint: _placingWithLoupe
+                                    ? _loupeSnappedGrid
+                                    : null,
+                                loupePointer: _loupePointerLocal,
+                                loupeSnapped: _loupeSnappedGrid,
+                                loupeColor:
+                                    (_dragVertex?.isLeft ?? _activeIsLeft)
+                                        ? _leftColor
+                                        : _rightColor,
+                                loupeLabel: _dragVertex != null
+                                    ? 'P${_dragVertex!.index + 1}'
+                                    : (_prependMode && activeVerts.isNotEmpty
+                                        ? 'Monte'
+                                        : 'P${activeVerts.length + 1}'),
+                              ),
+                              child: const SizedBox.expand(),
                             ),
-                            child: const SizedBox.expand(),
                           ),
                           // Top orientation label: INTERNO
                           Positioned(
@@ -1353,6 +1556,110 @@ class _OpeningJambGridModalState extends State<OpeningJambGridModal> {
                               ),
                             ),
                           ),
+                          // Floating zoom & pan controls (right side)
+                          Positioned(
+                            right: 10,
+                            top: 10,
+                            child: Card(
+                              elevation: 3,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surface
+                                  .withAlpha(242),
+                              margin: EdgeInsets.zero,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(
+                                    color: Theme.of(context).dividerColor),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Zoom avanti',
+                                    icon: const Icon(Icons.add, size: 19),
+                                    onPressed: () => _zoomAround(
+                                      Offset(
+                                          size.width * 0.5, size.height * 0.5),
+                                      size,
+                                      1.28,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${(_zoom * 100).round()}%',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF475569),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Zoom indietro',
+                                    icon: const Icon(Icons.remove, size: 19),
+                                    onPressed: () => _zoomAround(
+                                      Offset(
+                                          size.width * 0.5, size.height * 0.5),
+                                      size,
+                                      0.78,
+                                    ),
+                                  ),
+                                  const Divider(height: 1, indent: 6, endIndent: 6),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Adatta e centra tutto',
+                                    icon: const Icon(
+                                        Icons.center_focus_strong,
+                                        size: 18),
+                                    onPressed: () => _fitAllVertices(size),
+                                  ),
+                                  if (!widget.isClosed)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: _panMode
+                                          ? 'Torna a disegno'
+                                          : 'Sposta vista (1 dito)',
+                                      color: _panMode
+                                          ? const Color(0xFFEA580C)
+                                          : null,
+                                      icon: Icon(
+                                        _panMode
+                                            ? Icons.pan_tool
+                                            : Icons.pan_tool_outlined,
+                                        size: 18,
+                                      ),
+                                      onPressed: () =>
+                                          setState(() => _panMode = !_panMode),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_panMode)
+                            Positioned(
+                              left: 10,
+                              top: 10,
+                              child: IgnorePointer(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEA580C)
+                                        .withAlpha(230),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    'Modalità sposta vista',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           // Bottom orientation label: ESTERNO
                           Positioned(
                             bottom: 8,
@@ -1554,52 +1861,91 @@ class _JambGridPainter extends CustomPainter {
   });
 
   Offset _toPx(OpeningGridPoint p) {
-    final midGx = (minGx + maxGx) * 0.5;
-    final midGy = (minGy + maxGy) * 0.5;
     return Offset(
-      centerPx.dx + (p.x - midGx) * cellPx,
-      centerPx.dy + (p.y - midGy) * cellPx,
+      centerPx.dx + p.x * cellPx,
+      centerPx.dy + p.y * cellPx,
     );
   }
 
   void _paintScene(Canvas canvas, Size size, {double badgeScale = 1.0}) {
-    // Grid background
+    // Full-viewport squared grid background extending infinitely in every direction
     final gridPaint = Paint()
-      ..color = const Color(0xFF94A3B8).withAlpha(65)
-      ..strokeWidth = 0.85;
+      ..color = const Color(0xFF94A3B8).withAlpha(cellPx >= 18 ? 62 : 42)
+      ..strokeWidth = 0.8 / badgeScale;
     final majorPaint = Paint()
-      ..color = const Color(0xFF64748B).withAlpha(90)
-      ..strokeWidth = 1.15;
+      ..color = const Color(0xFF64748B).withAlpha(110)
+      ..strokeWidth = 1.15 / badgeScale;
+    final axisPaint = Paint()
+      ..color = const Color(0xFF475569).withAlpha(145)
+      ..strokeWidth = 1.45 / badgeScale;
 
-    final topLeft = _toPx(OpeningGridPoint(minGx.toDouble(), minGy.toDouble()));
-    final botRight = _toPx(OpeningGridPoint(maxGx.toDouble(), maxGy.toDouble()));
-
+    final drawMinor = cellPx >= 12.0;
     for (int gx = minGx; gx <= maxGx; gx++) {
+      final isAxis = gx == 0;
+      final isMajor = gx % 5 == 0;
+      if (!drawMinor && !isMajor && !isAxis) continue;
       final x = _toPx(OpeningGridPoint(gx.toDouble(), 0)).dx;
+      if (x < -2 || x > size.width + 2) continue;
       canvas.drawLine(
-        Offset(x, topLeft.dy),
-        Offset(x, botRight.dy),
-        gx == 0 ? majorPaint : gridPaint,
+        Offset(x, 0),
+        Offset(x, size.height),
+        isAxis ? axisPaint : (isMajor ? majorPaint : gridPaint),
       );
     }
     for (int gy = minGy; gy <= maxGy; gy++) {
+      final isAxis = gy == 0;
+      final isMajor = gy % 5 == 0;
+      if (!drawMinor && !isMajor && !isAxis) continue;
       final y = _toPx(OpeningGridPoint(0, gy.toDouble())).dy;
+      if (y < -2 || y > size.height + 2) continue;
       canvas.drawLine(
-        Offset(topLeft.dx, y),
-        Offset(botRight.dx, y),
-        gy == 0 ? majorPaint : gridPaint,
+        Offset(0, y),
+        Offset(size.width, y),
+        isAxis ? axisPaint : (isMajor ? majorPaint : gridPaint),
       );
     }
 
-    // Subtle intersection dots so snap targets are immediately clear
-    final dotPaint = Paint()..color = const Color(0xFF94A3B8).withAlpha(110);
-    for (int gx = minGx; gx <= maxGx; gx++) {
+    // Subtle intersection dots when zoomed comfortably
+    if (cellPx >= 16.0) {
+      final dotPaint = Paint()..color = const Color(0xFF94A3B8).withAlpha(110);
+      for (int gx = minGx; gx <= maxGx; gx++) {
+        final x = centerPx.dx + gx * cellPx;
+        if (x < -2 || x > size.width + 2) continue;
+        for (int gy = minGy; gy <= maxGy; gy++) {
+          final y = centerPx.dy + gy * cellPx;
+          if (y < -2 || y > size.height + 2) continue;
+          canvas.drawCircle(Offset(x, y), 1.35 / badgeScale, dotPaint);
+        }
+      }
+    }
+
+    // Subtle coordinate ruler ticks on top & left edges (only on main canvas, not inside loupe)
+    if (badgeScale == 1.0) {
+      final labelStep = cellPx >= 30 ? 2 : (cellPx >= 15 ? 5 : 10);
+      const tickStyle = TextStyle(
+        color: Color(0xFF94A3B8),
+        fontSize: 9.5,
+        fontWeight: FontWeight.w600,
+      );
+      for (int gx = minGx; gx <= maxGx; gx++) {
+        if (gx % labelStep != 0) continue;
+        final x = centerPx.dx + gx * cellPx;
+        if (x < 24 || x > size.width - 52) continue;
+        final tp = TextPainter(
+          text: TextSpan(text: '$gx', style: tickStyle),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(x - tp.width / 2, 2));
+      }
       for (int gy = minGy; gy <= maxGy; gy++) {
-        canvas.drawCircle(
-          _toPx(OpeningGridPoint(gx.toDouble(), gy.toDouble())),
-          1.4,
-          dotPaint,
-        );
+        if (gy % labelStep != 0) continue;
+        final y = centerPx.dy + gy * cellPx;
+        if (y < 20 || y > size.height - 20) continue;
+        final tp = TextPainter(
+          text: TextSpan(text: '$gy', style: tickStyle),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(3, y - tp.height / 2));
       }
     }
 
@@ -1664,7 +2010,7 @@ class _JambGridPainter extends CustomPainter {
     // Dashed cross spans (SX <-> DX)
     final dashPaint = Paint()
       ..color = _spanColor
-      ..strokeWidth = 2.0
+      ..strokeWidth = 2.0 / badgeScale
       ..style = PaintingStyle.stroke;
     for (final sp in profile.crossSpans) {
       if (sp.leftVertexIndex < 0 ||
@@ -1702,7 +2048,7 @@ class _JambGridPainter extends CustomPainter {
       if (verts.isNotEmpty) {
         final linePaint = Paint()
           ..color = color
-          ..strokeWidth = (activeIsLeft == isLeftSide) ? 3.2 : 2.5
+          ..strokeWidth = ((activeIsLeft == isLeftSide) ? 3.2 : 2.5) / badgeScale
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..style = PaintingStyle.stroke;
@@ -1730,13 +2076,13 @@ class _JambGridPainter extends CustomPainter {
             previewPx,
             Paint()
               ..color = color.withAlpha(155)
-              ..strokeWidth = 2.4
+              ..strokeWidth = 2.4 / badgeScale
               ..strokeCap = StrokeCap.round,
           );
         }
         canvas.drawCircle(
           previewPx,
-          8.5,
+          8.5 / badgeScale,
           Paint()..color = color.withAlpha(185),
         );
       }
@@ -1747,11 +2093,11 @@ class _JambGridPainter extends CustomPainter {
         final endPx = _toPx(verts[activeEndIdx]);
         canvas.drawCircle(
           endPx,
-          12.5,
+          12.5 / badgeScale,
           Paint()
             ..color = color.withAlpha(90)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.0,
+            ..strokeWidth = 2.0 / badgeScale,
         );
       }
 
@@ -1763,18 +2109,18 @@ class _JambGridPainter extends CustomPainter {
         if (isCrossStart) {
           canvas.drawCircle(
             p,
-            14.5,
+            14.5 / badgeScale,
             Paint()..color = _spanColor.withAlpha(70),
           );
         }
-        canvas.drawCircle(p, 8.2, Paint()..color = color);
+        canvas.drawCircle(p, 8.2 / badgeScale, Paint()..color = color);
         canvas.drawCircle(
           p,
-          8.2,
+          8.2 / badgeScale,
           Paint()
             ..color = Colors.white
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.0,
+            ..strokeWidth = 2.0 / badgeScale,
         );
 
         final tp = TextPainter(
@@ -1825,14 +2171,18 @@ class _JambGridPainter extends CustomPainter {
     // Floating Magnifying Glass (Loupe) above the finger when placing or moving
     if (loupePointer != null && loupeSnapped != null) {
       const double loupeRadius = 56.0;
-      const double zoom = 2.4;
-      final cx = loupePointer!.dx
-          .clamp(loupeRadius + 8.0, size.width - loupeRadius - 8.0);
+      final double zoom = cellPx < 24.0
+          ? (56.0 / math.max(8.0, cellPx)).clamp(2.2, 4.0).toDouble()
+          : 2.3;
+      final minCx = loupeRadius + 8.0;
+      final maxCx = math.max(minCx, size.width - loupeRadius - 8.0);
+      final cx = loupePointer!.dx.clamp(minCx, maxCx).toDouble();
+      final minCy = loupeRadius + 8.0;
+      final maxCy = math.max(minCy, size.height - loupeRadius - 8.0);
       final aboveY = loupePointer!.dy - 98.0;
       final cy = (aboveY >= loupeRadius + 10.0)
           ? aboveY
-          : (loupePointer!.dy + 98.0)
-              .clamp(loupeRadius + 8.0, size.height - loupeRadius - 8.0);
+          : (loupePointer!.dy + 98.0).clamp(minCy, maxCy).toDouble();
       final loupeCenter = Offset(cx, cy);
       final focusPx = _toPx(loupeSnapped!);
 
@@ -1921,5 +2271,10 @@ class _JambGridPainter extends CustomPainter {
       old.previewGridPoint != previewGridPoint ||
       old.loupePointer != loupePointer ||
       old.loupeSnapped != loupeSnapped ||
-      old.cellPx != cellPx;
+      old.cellPx != cellPx ||
+      old.centerPx != centerPx ||
+      old.minGx != minGx ||
+      old.maxGx != maxGx ||
+      old.minGy != minGy ||
+      old.maxGy != maxGy;
 }
